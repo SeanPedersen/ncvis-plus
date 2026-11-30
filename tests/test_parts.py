@@ -5,7 +5,7 @@ import pytest
 from scipy.optimize import curve_fit
 
 from ncvis_plus import _core
-from ncvis_plus.init import pca_init, random_init
+from ncvis_plus.init import leading_components, pca_init, random_init
 from ncvis_plus.kernel import find_ab
 from ncvis_plus.knn import prepare
 from ncvis_plus.schedule import noise_plan
@@ -43,6 +43,24 @@ def test_pca_init_follows_leading_component():
     assert Y.shape == (5000, 2) and Y.dtype == np.float32
     assert Y[:, 0].std() == pytest.approx(10.0, rel=1e-4)
     assert abs(np.corrcoef(Y[:, 0], X @ direction)[0, 1]) > 0.999
+
+
+@pytest.mark.parametrize("spectrum", ["decaying", "close_second_and_third"])
+def test_leading_components_match_svd(spectrum):
+    rng = np.random.default_rng(1)
+    n, d = 4000, 256
+    scales = 1.0 / np.arange(1, d + 1) ** 0.5
+    if spectrum == "close_second_and_third":
+        scales[2] = scales[1] * 0.98
+    basis = np.linalg.qr(rng.standard_normal((d, d)))[0]
+    X = ((rng.standard_normal((n, d)) * scales) @ basis.T + 3.0).astype(np.float32)
+    ours = leading_components(X, 2, np.random.default_rng(0))
+    _, _, vt = np.linalg.svd(X.astype(np.float64) - X.mean(axis=0), full_matrices=False)
+    # Cosines of the principal angles between the two 2D subspaces, and the first axis on its own.
+    cosines = np.linalg.svd(ours.T.astype(np.float64) @ vt[:2].T, compute_uv=False)
+    assert cosines.min() > 0.99
+    if spectrum == "decaying":
+        assert abs(float(ours[:, 0] @ vt[0])) > 0.999
 
 
 def test_pca_init_pads_when_features_are_fewer_than_components():

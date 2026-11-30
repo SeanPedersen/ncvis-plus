@@ -4,7 +4,7 @@ NCVis+: fork of NCVis 1.5.13 (noise-contrastive 2D projection) with PCA init, re
 prefetching layout kernel with a local-noise final phase and RINND kNN graphs. Python 3.11+ (uv); C++17 core via Cython.
 
 ## Commands
-- Build and test on hartmut, not locally: `uv sync`, `uv run pytest` (33 tests), `uv run ruff check src tests`.
+- Build and test on hartmut, not locally: `uv sync`, `uv run pytest` (35 tests), `uv run ruff check src tests`.
 - After editing `csrc/` or `_core.pyx`: `uv sync --reinstall-package ncvis-plus`.
 
 ## Layout
@@ -12,7 +12,7 @@ prefetching layout kernel with a local-noise final phase and RINND kNN graphs. P
 - `csrc/local_noise.hpp`: grid over Y and the 3^DIM cell block around a point, for the local phase (last `local_epochs`, 2D/3D only): a share `local_share` of the negatives comes from the block and the mixture density enters the NCE ratio.
 - `src/ncvis_plus/_core.pyx`: thin bindings, GIL released. Validation lives in Python.
 - `src/ncvis_plus/estimator.py`: `NCVisPlus`; orchestrates kNN -> init -> `_core.embed`.
-- `knn.py` (RINND default, HNSW optional; cosine = row-normalized euclidean), `init.py` (PCA fitted on 20k rows, projected without a centred copy of X), `kernel.py` (numpy Levenberg-Marquardt for (a, b), no scipy), `schedule.py` (cubic negative-sample ramp).
+- `knn.py` (RINND default, HNSW optional; cosine = row-normalized euclidean), `init.py` (PCA fitted on 20k rows by randomized block power iteration + small eigensolve, no SVD; projected without a centred copy of X), `kernel.py` (numpy Levenberg-Marquardt for (a, b), no scipy), `schedule.py` (cubic negative-sample ramp).
 - `lib/`: vendored hnswlib and pcg-cpp headers, each with its own license.
 
 ## Gotchas
