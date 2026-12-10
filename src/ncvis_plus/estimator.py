@@ -20,6 +20,12 @@ Defaults (tuned on 512-d text and image embeddings, 100k-512k points, against t-
   the source point (cells of max(64, N / 2000) points), the mixture density in the NCE ratio.
   Starting it earlier, or a fixed partition (k-means / grid cells), breaks the separation between
   clusters.
+- Orphan repair (2D/3D, orphan_repair.hpp): after the layout, points and groups of up to 4 points
+  with no kNN neighbour among their 5 nearest map neighbours move beside the tightest group of their
+  kNN lists, up to 8 passes. Moves longer than 0.2 x the RMS map spread are skipped: the long moves
+  cost all of the global loss (jinaclip 100k: global -0.018 uncapped, -0.0005 capped), with exact
+  kNN lists as much as with RINND. Capped, orphans 26.9% -> 14.1%, stranded 31.6% -> 10.8%, local
+  +0.001, 0.5 s at 100k.
 """
 
 import os
@@ -42,6 +48,13 @@ AUTO_CELLS = 2000  # auto cell size: N / AUTO_CELLS points, at least MIN_CELL_PO
 # Auto global sample: a point's mean global step scales with the sampled share, so the sample
 # grows with N (half the points, at least MIN_GLOBAL_POINTS).
 MIN_GLOBAL_POINTS = 65_536
+# Orphan repair: a point is cut off when none of its ORPHAN_MAP_NEIGHBORS nearest map neighbours
+# is in its kNN list (drbench's orphan definition with k = 15). Target group diameter and landing
+# offset in median map-neighbour radii; halving or doubling either changed little.
+ORPHAN_MAP_NEIGHBORS = 5
+ORPHAN_GROUP_RADII = 2.0
+ORPHAN_OFFSET_RADII = 0.5
+ORPHAN_CELL_POINTS = 16.0
 AUTO_GLOBAL_SHARE = 0.5
 
 
@@ -67,6 +80,9 @@ class NCVisPlus:
         global_start: float = 0.0,
         global_end: float | None = None,
         global_fade: float = 0.2,
+        orphan_passes: int = 8,
+        orphan_unit: int = 4,
+        orphan_max_move: float = 0.2,
         min_dist: float = 0.001,
         spread: float = 1.0,
         a: float | None = None,
@@ -98,6 +114,9 @@ class NCVisPlus:
         self.global_start = global_start
         self.global_end = global_end
         self.global_fade = global_fade
+        self.orphan_passes = orphan_passes
+        self.orphan_unit = orphan_unit
+        self.orphan_max_move = orphan_max_move
         self.min_dist = min_dist
         self.spread = spread
         self.a = a
@@ -135,8 +154,18 @@ class NCVisPlus:
                     global_data, self._global_plan(local_phase[0]), self.global_steps,
                     self._global_points(len(X)), self.global_landmarks, self.global_mix,
                     self.global_reuse)
+        self.orphan_repair_ = self._repair_orphans(knn, Y, seed, n_threads)
         self.embedding_ = Y
         return Y
+
+    def _repair_orphans(self, knn: np.ndarray, Y: np.ndarray, seed: int, n_threads: int) -> dict[str, int]:
+        """Move points cut off from their kNN neighbours in the map back beside them (2D/3D)."""
+        if self.orphan_passes == 0 or self.n_components not in LOCAL_DIMS:
+            return {"passes": 0, "moved_points": 0, "moved_units": 0}
+        passes, moved_points, moved_units = _core.repair_orphans(
+            knn, Y, ORPHAN_MAP_NEIGHBORS, self.orphan_unit, ORPHAN_GROUP_RADII, ORPHAN_OFFSET_RADII,
+            ORPHAN_CELL_POINTS, self.orphan_passes, self.orphan_max_move, seed, n_threads)
+        return {"passes": passes, "moved_points": moved_points, "moved_units": moved_units}
 
     def _local_phase(self, n_points: int) -> tuple[int, float, float]:
         """(epochs, share, cell points) of the local phase; no epochs outside 2D/3D."""
@@ -204,6 +233,10 @@ class NCVisPlus:
             raise ValueError(f"global_points must be None or at least 1, got {self.global_points}")
         if self.global_dims is not None and self.global_dims < 1:
             raise ValueError(f"global_dims must be None or at least 1, got {self.global_dims}")
+        if self.orphan_passes < 0 or self.orphan_unit < 1:
+            raise ValueError("need orphan_passes >= 0 and orphan_unit >= 1")
+        if self.orphan_max_move < 0:
+            raise ValueError(f"orphan_max_move must be at least 0, got {self.orphan_max_move}")
         if self.knn not in BACKENDS:
             raise ValueError(f"knn must be one of {BACKENDS}, got {self.knn!r}")
 

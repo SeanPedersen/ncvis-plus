@@ -27,6 +27,7 @@
 
 #include "global_term.hpp"
 #include "local_noise.hpp"
+#include "orphan_repair.hpp"
 
 namespace ncvis {
 
@@ -334,6 +335,19 @@ void optimize(const Graph &graph, float *Y, size_t n_points, const LayoutParams 
         case 3: return optimize_dim<3>(graph, Y, n_points, params);
         default: return optimize_dim<0>(graph, Y, n_points, params);
     }
+}
+
+RepairStats repair_orphans(const int64_t *knn, size_t n_points, size_t k, float *Y, size_t dim,
+                           const RepairParams &params) {
+    if (n_points < 2 || (dim != 2 && dim != 3)) {
+        return {};
+    }
+    const orphan_repair::Params p{params.map_neighbors, params.max_unit, params.group_radii, params.offset_radii,
+                                  params.cell_points, params.max_passes, params.max_move,
+                                  params.seed, params.n_threads};
+    const orphan_repair::Stats stats = dim == 2 ? orphan_repair::repair<2>(knn, n_points, k, Y, p)
+                                                : orphan_repair::repair<3>(knn, n_points, k, Y, p);
+    return {stats.passes, stats.moved_points, stats.moved_units};
 }
 
 }  // namespace ncvis

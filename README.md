@@ -4,7 +4,7 @@
 faster than t-SNE FFT and using a third of its memory at 512k points.
 
 NCVis+ is a fork of [NCVis](https://github.com/stat-ml/ncvis) (Artemenkov & Panov, 2020). It keeps NCVis's
-noise-contrastive objective and changes six things around it:
+noise-contrastive objective and changes seven things around it:
 
 - **PCA initialization:** with random or spectral starts NCVis loses global structure as N grows.
 - **Retuned defaults:** `min_dist` 0.001, learning rate 2, 100 epochs, one-sided kNN edges at half weight.
@@ -16,6 +16,8 @@ noise-contrastive objective and changes six things around it:
 - **A local-noise final phase:** in the last 10 epochs most negatives come from the points around
   each point instead of from the whole data set.
 - **RINND as the default kNN graph.**
+- **Orphan repair after the layout:** points and groups of up to 4 points with no kNN neighbour
+  among their nearest map neighbours move beside their kNN neighbours, unless that is a long move.
 
 ```python
 from ncvis_plus import NCVisPlus
@@ -148,6 +150,27 @@ of the rank order of 512-d distances, and measuring on them stops global at 0.22
 More smoothing hops, ending the term early, smaller samples and rank, fuzzy or perplexity edge
 weights did not help.
 
+**Orphan repair.** A point is an orphan when none of its 5 nearest map neighbours is in its kNN
+list; a group of up to 4 points linked only to each other is stranded. After the layout, each such
+unit moves, shape kept, beside the best-ranked member of the tightest group of its kNN lists in
+the map, over up to 8 passes (later moves can cut other points off). Long moves are what cost global
+structure, with exact kNN lists as much as with RINND, so moves longer than 0.2× the RMS map
+spread are skipped. On cached layouts, seed 0 (drbench scores, local on 10k anchors):
+
+| data | orphan cap | local | global | orphans | stranded |
+|---|---|---|---|---|---|
+| jinaclip 100k | no repair | 0.9622 | 0.3315 | 26.9% | 31.6% |
+| | 0.2 (default) | 0.9635 | 0.3310 | 14.1% | 10.8% |
+| | none | 0.9663 | 0.3137 | 10.9% | 5.8% |
+| dbpedia 100k | no repair | 0.9852 | 0.4304 | 16.4% | 22.2% |
+| | 0.2 (default) | 0.9858 | 0.4300 | 7.2% | 7.0% |
+| | none | 0.9880 | 0.4230 | 5.4% | 3.9% |
+| dbpedia 10k | no repair | 0.9586 | 0.4356 | 6.5% | 9.2% |
+| | 0.2 (default) | 0.9590 | 0.4351 | 4.7% | 5.6% |
+| | none | 0.9646 | 0.4232 | 2.2% | 1.4% |
+
+The repair takes 0.5 s at 100k on 8 threads. The benchmark tables above do not include it yet.
+
 Details of the local phase matter (experiment log: [#1](https://github.com/SeanPedersen/ncvis-plus/issues/1)):
 
 - **The neighbourhood must be centred on each point.** Fixed partitions, such as k-means on the 2D
@@ -191,6 +214,9 @@ Tried and dropped:
 | `global_mix` | 0.9 | share of a point's global step passed on to its graph neighbours |
 | `global_reuse`, `global_steps` | 4, 1 | epochs a sample is reused for; global steps per epoch |
 | `global_dims` | None | measure data distances on PCA scores of this many dimensions instead of X (cheaper, worse) |
+| `orphan_passes` | 8 | passes of the orphan repair (2D and 3D only); 0 turns it off |
+| `orphan_unit` | 4 | largest group without links to the rest of the map that moves as a unit; 1 moves single orphans only |
+| `orphan_max_move` | 0.2 | longest repair move, in RMS map spread; 0 = no limit (fewest orphans and higher local, but lower global) |
 | `global_start`, `global_end`, `global_fade` | 0, None, 0.2 | share of the run where the term is on (None = until the local phase) and the share over which it fades out |
 | `min_dist`, `spread` | 0.001, 1.0 | kernel shape via (a, b), as in UMAP; or pass `a`, `b` directly |
 | `learning_rate` | 2.0 | |

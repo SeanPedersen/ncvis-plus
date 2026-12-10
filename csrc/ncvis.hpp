@@ -63,6 +63,29 @@ struct LayoutParams {
 // Optimizes Y [n_points, dim] in place, starting from its current values.
 void optimize(const Graph &graph, float *Y, size_t n_points, const LayoutParams &params);
 
+struct RepairParams {
+    size_t map_neighbors = 5;     // a point links to a kNN neighbour among its nearest map neighbours
+    size_t max_unit = 4;          // largest group without outside links that moves as a unit
+    float group_radii = 2.f;      // diameter of the target group, in median map-neighbour radii
+    float offset_radii = 0.5f;    // side of the random landing offset, in the same unit
+    float cell_points = 16.f;     // grid cell size for the map-neighbour search
+    uint32_t max_passes = 8;
+    float max_move = 0.f;         // longest move, in RMS map spread (0 = no limit)
+    uint64_t seed = 0;
+    int n_threads = 1;
+};
+
+struct RepairStats {
+    uint32_t passes = 0;
+    uint64_t moved_points = 0;
+    uint64_t moved_units = 0;
+};
+
+// Moves points and small groups cut off from their kNN neighbours in Y [n_points, dim] (2D/3D)
+// back beside them (orphan_repair.hpp). `knn` [n_points, k] holds the directed kNN lists.
+RepairStats repair_orphans(const int64_t *knn, size_t n_points, size_t k, float *Y, size_t dim,
+                           const RepairParams &params);
+
 }  // namespace ncvis
 
 #endif  // NCVIS_PLUS_HPP

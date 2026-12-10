@@ -7,7 +7,7 @@ from sklearn.datasets import make_blobs
 from sklearn.manifold import trustworthiness
 from sklearn.neighbors import KNeighborsClassifier
 
-from ncvis_plus import NCVisPlus
+from ncvis_plus import NCVisPlus, _core
 
 N_POINTS = 3000
 N_FEATURES = 32
@@ -80,7 +80,7 @@ def test_local_phase_is_deterministic_and_sharpens_neighbourhoods(blobs, n_compo
 def test_array_init_is_used(blobs):
     X, _ = blobs
     init = np.random.default_rng(0).standard_normal((N_POINTS, 2)).astype(np.float32)
-    model = NCVisPlus(init=init, n_epochs=1, n_negative=1, learning_rate=1e-6, global_weight=0,
+    model = NCVisPlus(init=init, n_epochs=1, n_negative=1, learning_rate=1e-6, global_weight=0, orphan_passes=0,
                       n_jobs=THREADS)
     assert np.allclose(model.fit_transform(X), init, atol=1e-3)
 
@@ -89,7 +89,8 @@ def test_array_init_is_used(blobs):
                                      {"metric": "manhattan"}, {"local_epochs": -1}, {"local_share": 1.0},
                                      {"local_cell_points": 0}, {"one_sided_weight": 0},
                                      {"global_weight": -1}, {"global_mix": 1.5}, {"global_steps": 0},
-                                     {"global_dims": 0}])
+                                     {"global_dims": 0}, {"orphan_passes": -1}, {"orphan_unit": 0},
+                                     {"orphan_max_move": -1}])
 def test_invalid_options_raise(blobs, options):
     X, _ = blobs
     with pytest.raises(ValueError):
@@ -120,3 +121,26 @@ def test_global_term_is_deterministic_and_raises_pair_correlation(blobs, n_compo
     assert pair_correlation(X, with_global) > pair_correlation(X, plain)
     assert cluster_accuracy(with_global, labels) > 0.98
 
+
+
+def orphan_share(Y, knn, map_neighbors=5):
+    nearest = np.argsort(np.linalg.norm(Y[:, None] - Y[None], axis=2), axis=1)[:, 1:map_neighbors + 1]
+    return 1 - (nearest[:, :, None] == knn[:, None, :]).any(axis=(1, 2)).mean()
+
+
+@pytest.mark.parametrize("n_components", [2, 3])
+def test_orphan_repair_brings_scattered_points_back_independent_of_threads(blobs, n_components):
+    X, _ = blobs
+    X = X[:1000]
+    knn = np.argsort(np.linalg.norm(X[:, None] - X[None], axis=2), axis=1)[:, 1:16].astype(np.int64)
+    Y = NCVisPlus(n_components, orphan_passes=0, random_state=0).fit_transform(X, knn_indices=knn)
+    rng = np.random.default_rng(0)
+    scattered = rng.choice(len(Y), 50, replace=False)
+    Y[scattered] = rng.uniform(Y.min(axis=0), Y.max(axis=0), (50, n_components)).astype(np.float32)
+    repaired = {}
+    for threads in (1, 4):
+        repaired[threads] = Y.copy()
+        passes, moved, _ = _core.repair_orphans(knn, repaired[threads], 5, 4, 2.0, 0.5, 16.0, 8, 0, 7, threads)
+        assert passes >= 1 and moved >= 40
+    assert np.array_equal(repaired[1], repaired[4])
+    assert orphan_share(repaired[1], knn) < orphan_share(Y, knn) / 2
