@@ -89,7 +89,7 @@ def test_array_init_is_used(blobs):
                                      {"metric": "manhattan"}, {"local_epochs": -1}, {"local_share": 1.0},
                                      {"local_cell_points": 0}, {"one_sided_weight": 0},
                                      {"global_weight": -1}, {"global_mix": 1.5}, {"global_steps": 0},
-                                     {"global_dims": 0}, {"orphan_passes": -1}, {"orphan_unit": 0},
+                                     {"global_dims": 0}, {"orphan_passes": -1}, {"orphan_unit": 0}, {"orphan_neighbors": -1},
                                      {"orphan_max_move": -1}])
 def test_invalid_options_raise(blobs, options):
     X, _ = blobs
@@ -148,3 +148,22 @@ def test_orphan_repair_brings_scattered_points_back_independent_of_threads(blobs
         assert passes >= 1 and moved >= 40 and checked >= 50
     assert np.array_equal(repaired[1], repaired[4])
     assert orphan_share(repaired[1], knn) < orphan_share(Y, knn) / 2
+
+
+def test_repair_lists_come_from_a_wider_search_up_to_the_size_limit(blobs, monkeypatch):
+    from ncvis_plus import estimator
+
+    X, _ = blobs
+    X = np.ascontiguousarray(X[:1000], dtype=np.float32)
+    exact = np.argsort(np.linalg.norm(X[:, None] - X[None], axis=2), axis=1)[:, 1:16]
+    knn = exact[:, ::-1].copy()  # any k = 15 lists: only their width matters here
+    lists, check_data = NCVisPlus(random_state=0)._repair_lists(knn, X, 0, 2)
+    assert check_data is None and lists.shape == knn.shape and lists.flags.c_contiguous
+    recall = np.mean([len(np.intersect1d(a, b)) for a, b in zip(lists, exact)]) / 15
+    assert recall > 0.95
+    for model in (NCVisPlus(orphan_neighbors=15), NCVisPlus(orphan_neighbors=0)):
+        lists, check_data = model._repair_lists(knn, X, 0, 2)
+        assert lists is knn and check_data is X
+    monkeypatch.setattr(estimator, "ORPHAN_LISTS_MAX_POINTS", len(X) - 1)
+    lists, check_data = NCVisPlus()._repair_lists(knn, X, 0, 2)
+    assert lists is knn and check_data is X

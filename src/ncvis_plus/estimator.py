@@ -24,9 +24,14 @@ Defaults (tuned on 512-d text and image embeddings, 100k-512k points, against t-
   orphans (no kNN neighbour among their 5 nearest map neighbours), islands of up to 4 points linked
   only to each other and hangers move beside the nearest group of their kNN lists that holds at
   least a quarter of the tightest one's count, an orphan or hanger together with the points that
-  depend on it alone, up to 32 passes; suspects' lists are first checked against their exact 2-hop
-  neighbours on X. jinaclip 512k: orphans 42.7% -> 9.6%, stranded 53.0% -> 9.4%, local +0.006,
-  global -0.002; 6 s at 36 threads.
+  depend on it alone, up to 32 passes. The repair is limited by the recall of its lists: up to
+  200k points it gets a second, wider kNN search (k = 30, recall@15 ~0.98 instead of ~0.89) and
+  uses its first 15 columns; the layout keeps training on the k = 15 graph (training on the
+  higher-recall lists costs local -0.002). Above 200k, and with `orphan_neighbors` <= k, the
+  training lists are used and suspects' lists are checked against their exact 2-hop neighbours
+  on X. dbpedia 100k: orphans 3.2% -> 1.0%, stranded 4.4% -> 0.8%, local and global unchanged,
+  +1 s. At 512k the wider lists also cut orphans (9.6% -> 6.3%) but cost local -0.0006 and ~22%
+  fit time, so they stay off there.
 """
 
 import os
@@ -61,6 +66,8 @@ ORPHAN_CELL_POINTS = 16.0
 ORPHAN_HANGER_LINKS = 1
 ORPHAN_GROUP_SHARE = 0.25
 AUTO_GLOBAL_SHARE = 0.5
+# Largest N that gets the wider kNN search for the repair lists (see the module docstring).
+ORPHAN_LISTS_MAX_POINTS = 200_000
 
 
 class NCVisPlus:
@@ -88,6 +95,7 @@ class NCVisPlus:
         orphan_passes: int = 32,
         orphan_unit: int = 4,
         orphan_max_move: float = 0.0,
+        orphan_neighbors: int = 30,
         min_dist: float = 0.001,
         spread: float = 1.0,
         a: float | None = None,
@@ -122,6 +130,7 @@ class NCVisPlus:
         self.orphan_passes = orphan_passes
         self.orphan_unit = orphan_unit
         self.orphan_max_move = orphan_max_move
+        self.orphan_neighbors = orphan_neighbors
         self.min_dist = min_dist
         self.spread = spread
         self.a = a
@@ -168,12 +177,24 @@ class NCVisPlus:
         """Move points cut off from their kNN neighbours in the map back beside them (2D/3D)."""
         if self.orphan_passes == 0 or self.n_components not in LOCAL_DIMS:
             return {"passes": 0, "moved_points": 0, "moved_units": 0, "checked_points": 0}
+        lists, check_data = self._repair_lists(knn, X, seed, n_threads)
         passes, moved_points, moved_units, checked_points = _core.repair_orphans(
-            knn, Y, ORPHAN_MAP_NEIGHBORS, self.orphan_unit, ORPHAN_GROUP_RADII, ORPHAN_OFFSET_RADII,
-            ORPHAN_CELL_POINTS, self.orphan_passes, self.orphan_max_move, seed, n_threads, X,
+            lists, Y, ORPHAN_MAP_NEIGHBORS, self.orphan_unit, ORPHAN_GROUP_RADII, ORPHAN_OFFSET_RADII,
+            ORPHAN_CELL_POINTS, self.orphan_passes, self.orphan_max_move, seed, n_threads, check_data,
             ORPHAN_HANGER_LINKS, ORPHAN_GROUP_SHARE)
         return {"passes": passes, "moved_points": moved_points, "moved_units": moved_units,
                 "checked_points": checked_points}
+
+    def _repair_lists(self, knn: np.ndarray, X: np.ndarray, seed: int,
+                      n_threads: int) -> tuple[np.ndarray, np.ndarray | None]:
+        """(kNN lists for the repair, data for the 2-hop list check or None). Up to
+        ORPHAN_LISTS_MAX_POINTS: the first k columns of a wider search, which needs no check."""
+        k = knn.shape[1]
+        width = min(self.orphan_neighbors, len(X) - 1)
+        if width <= k or len(X) > ORPHAN_LISTS_MAX_POINTS:
+            return knn, X
+        wide = knn_graph(X, width, self.knn, n_threads, seed, self.knn_params)
+        return np.ascontiguousarray(wide[:, :k]), None
 
     def _local_phase(self, n_points: int) -> tuple[int, float, float]:
         """(epochs, share, cell points) of the local phase; no epochs outside 2D/3D."""
@@ -243,6 +264,8 @@ class NCVisPlus:
             raise ValueError(f"global_dims must be None or at least 1, got {self.global_dims}")
         if self.orphan_passes < 0 or self.orphan_unit < 1:
             raise ValueError("need orphan_passes >= 0 and orphan_unit >= 1")
+        if self.orphan_neighbors < 0:
+            raise ValueError(f"orphan_neighbors must be at least 0, got {self.orphan_neighbors}")
         if self.orphan_max_move < 0:
             raise ValueError(f"orphan_max_move must be at least 0, got {self.orphan_max_move}")
         if self.knn not in BACKENDS:
