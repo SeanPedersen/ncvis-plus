@@ -39,7 +39,7 @@ included. Every method gets a RINND graph: k = 90 for t-SNE, 15 for the others.
 
 | method | local | global | time | peak RAM |
 |---|---|---|---|---|
-| **NCVis+** | **0.974** | **0.338** | 25.3 s | 2.0 GB |
+| **NCVis+** | **0.977** | **0.338** | 26.6 s | 2.0 GB |
 | NCVis+ 2f77016 (no global term) | 0.971 | 0.173 | 19.5 s | 1.8 GB |
 | AnchorMap | 0.941 | 0.290 | 146 s | 9.0 GB |
 | openTSNE FFT | 0.970 | 0.168 | 242 s | 4.2 GB |
@@ -50,7 +50,7 @@ included. Every method gets a RINND graph: k = 90 for t-SNE, 15 for the others.
 
 | method | local | global | time | peak RAM |
 |---|---|---|---|---|
-| **NCVis+** | 0.984 | **0.429** | 5.7 s | 0.55 GB |
+| **NCVis+** | 0.985 | **0.428** | 5.9 s | 0.55 GB |
 | NCVis+ 2f77016 (no global term) | **0.987** | 0.284 | 3.6 s | 0.7 GB |
 | openTSNE FFT | 0.984 | 0.278 | 79 s | 1.2 GB |
 | manifolds-rs t-SNE FFT | 0.983 | 0.284 | 21 s | 1.4 GB |
@@ -60,7 +60,7 @@ included. Every method gets a RINND graph: k = 90 for t-SNE, 15 for the others.
 
 | method | local | global | time | peak RAM |
 |---|---|---|---|---|
-| **NCVis+** | **0.963** | **0.326** | 6.2 s | 0.56 GB |
+| **NCVis+** | **0.964** | **0.326** | 6.1 s | 0.56 GB |
 | NCVis+ 2f77016 (no global term) | 0.961 | 0.177 | 4.2 s | 0.5 GB |
 | AnchorMap | 0.929 | 0.320 | 45 s | 2.5 GB |
 | openTSNE FFT | 0.958 | 0.202 | 83 s | 1.6 GB |
@@ -71,14 +71,16 @@ What the tables show:
 
 - **Global structure is the highest of all methods on all three data sets:** 0.33–0.34 on jinaclip
   against t-SNE's 0.19–0.21 and AnchorMap's 0.29–0.32, 0.43 on dbpedia against 0.28. At 10k
-  jinaclip AnchorMap is higher (0.369 vs 0.330).
-- **Locally it stays above both t-SNE implementations on jinaclip** and level with openTSNE on
-  dbpedia (0.9843 vs 0.984), 0.003 below NCVis+ without the global term there.
-- **Orphans** (none of a point's 5 nearest map neighbours among its 15 true neighbours) drop from
-  51.6% to 42.4% at 512k and from 33.8% to 26.7% at 100k, but stay above t-SNE (28.9% at 512k)
-  and AnchorMap.
-- **Cost at 512k:** 1.3× the time of NCVis+ without the global term and +0.2 GB; still about 3×
-  faster than manifolds-rs t-SNE and a third of its memory.
+  jinaclip AnchorMap is higher (0.369 vs 0.326).
+- **Locally it is above both t-SNE implementations on jinaclip** (by 0.007 at 512k) and above
+  openTSNE on dbpedia (0.9849 vs 0.984), 0.002 below NCVis+ without the global term there.
+- **Orphans** (none of a point's 5 nearest map neighbours among its 15 true neighbours) and
+  **stranded points** (in a group of at most 4 with no such link to the rest of the map): at 512k
+  16.9% and 14.6%, the fewest of all benchmarked methods (openTSNE 21.6% / 36.4%, AnchorMap
+  29.5% / 47.7%; 2f77016: 51.6% / 62.7%). At 100k (14.2% / 10.8%) and 10k (9.9% / 7.3%) lance
+  and openTSNE leave fewer orphans.
+- **Cost at 512k:** 1.4× the time of NCVis+ 2f77016 and +0.2 GB; still about 3× faster than
+  manifolds-rs t-SNE and a third of its memory.
 
 Caveats:
 
@@ -88,7 +90,7 @@ Caveats:
 - **NCVis+ times were measured at a different time from the t-SNE times,** on the same host.
   During the current run one core of the host was busy with a foreign process; the global term's
   OpenMP barriers make it sensitive to that, so its times may be somewhat pessimistic.
-- **NCVis+ rows:** drbench `ncvis-plus-rinnd-default`, mean of 3 seeds, on the cached RINND graph
+- **NCVis+ rows:** drbench `ncvis-plus-rinnd-default` at ncvis-plus 4138127, mean of 3 seeds, on the cached RINND graph
   (its build time is included in the time column). End-to-end times at 512k vary ~±10% between
   runs; the layout kernel alone varies <3%. The 2f77016 rows are the previous release (50 epochs,
   10 negatives, no global term) from the drbench scaling rerun.
@@ -111,6 +113,7 @@ The tuning was done on 100k subsets and checked at 512k. Measured, per change:
 | 100 epochs × 5 negatives instead of 50 × 10 | about equal cost, local up, a third fewer orphans |
 | one-sided kNN edges at half weight | orphans −4 points, local −0.0005 |
 | global term (below), data distances in the full input space | global 0.177 → 0.326, local up |
+| orphan repair after the layout (below) | orphans 26.7% → 14.2%, stranded 31.3% → 10.8%, local +0.001, global unchanged |
 
 The blocks remove a serial chain: with per-sample updates each sample waits for the previous
 one's `powf`, `expf` and divisions. Layout time and quality at 36 threads, 3 seeds (jinaclip):
@@ -169,7 +172,9 @@ spread are skipped. On cached layouts, seed 0 (drbench scores, local on 10k anch
 | | 0.2 (default) | 0.9590 | 0.4351 | 4.7% | 5.6% |
 | | none | 0.9646 | 0.4232 | 2.2% | 1.4% |
 
-The repair takes 0.5 s at 100k on 8 threads. The benchmark tables above do not include it yet.
+The repair takes 0.5 s at 100k on 8 threads. In the drbench runs (3 seeds, 36 threads) it gains
+most at 512k: orphans 42.4% → 16.9%, stranded 52.6% → 14.6%, local 0.9735 → 0.9772, global
+unchanged (0.338), +1.3 s. At 10k global drops 0.004 (0.330 → 0.326).
 
 Details of the local phase matter (experiment log: [#1](https://github.com/SeanPedersen/ncvis-plus/issues/1)):
 
