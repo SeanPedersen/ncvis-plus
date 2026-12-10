@@ -16,8 +16,8 @@ noise-contrastive objective and changes seven things around it:
 - **A local-noise final phase:** in the last 10 epochs most negatives come from the points around
   each point instead of from the whole data set.
 - **RINND as the default kNN graph.**
-- **Orphan repair after the layout:** points and groups of up to 4 points with no kNN neighbour
-  among their nearest map neighbours move beside their kNN neighbours, unless that is a long move.
+- **Orphan repair after the layout:** points cut off from their kNN neighbours in the map (alone,
+  in small islands, or hanging on one wrong link) move back beside them.
 
 ```python
 from ncvis_plus import NCVisPlus
@@ -39,7 +39,7 @@ included. Every method gets a RINND graph: k = 90 for t-SNE, 15 for the others.
 
 | method | local | global | time | peak RAM |
 |---|---|---|---|---|
-| **NCVis+** | **0.977** | **0.338** | 26.6 s | 2.0 GB |
+| **NCVis+** | **0.980** | **0.336** | 31.4 s | 2.0 GB |
 | NCVis+ 2f77016 (no global term) | 0.971 | 0.173 | 19.5 s | 1.8 GB |
 | AnchorMap | 0.941 | 0.290 | 146 s | 9.0 GB |
 | openTSNE FFT | 0.970 | 0.168 | 242 s | 4.2 GB |
@@ -50,7 +50,7 @@ included. Every method gets a RINND graph: k = 90 for t-SNE, 15 for the others.
 
 | method | local | global | time | peak RAM |
 |---|---|---|---|---|
-| **NCVis+** | 0.985 | **0.428** | 5.9 s | 0.55 GB |
+| **NCVis+** | **0.987** | **0.428** | 7.2 s | 0.55 GB |
 | NCVis+ 2f77016 (no global term) | **0.987** | 0.284 | 3.6 s | 0.7 GB |
 | openTSNE FFT | 0.984 | 0.278 | 79 s | 1.2 GB |
 | manifolds-rs t-SNE FFT | 0.983 | 0.284 | 21 s | 1.4 GB |
@@ -60,7 +60,7 @@ included. Every method gets a RINND graph: k = 90 for t-SNE, 15 for the others.
 
 | method | local | global | time | peak RAM |
 |---|---|---|---|---|
-| **NCVis+** | **0.964** | **0.326** | 6.1 s | 0.56 GB |
+| **NCVis+** | **0.966** | **0.325** | 7.9 s | 0.56 GB |
 | NCVis+ 2f77016 (no global term) | 0.961 | 0.177 | 4.2 s | 0.5 GB |
 | AnchorMap | 0.929 | 0.320 | 45 s | 2.5 GB |
 | openTSNE FFT | 0.958 | 0.202 | 83 s | 1.6 GB |
@@ -69,17 +69,18 @@ included. Every method gets a RINND graph: k = 90 for t-SNE, 15 for the others.
 
 What the tables show:
 
-- **Global structure is the highest of all methods on all three data sets:** 0.33–0.34 on jinaclip
+- **Global structure is the highest of all methods on all three data sets:** 0.32–0.34 on jinaclip
   against t-SNE's 0.19–0.21 and AnchorMap's 0.29–0.32, 0.43 on dbpedia against 0.28. At 10k
-  jinaclip AnchorMap is higher (0.369 vs 0.326).
-- **Locally it is above both t-SNE implementations on jinaclip** (by 0.007 at 512k) and above
-  openTSNE on dbpedia (0.9849 vs 0.984), 0.002 below NCVis+ without the global term there.
+  jinaclip AnchorMap is higher (0.369 vs 0.323).
+- **Locally it is above both t-SNE implementations on jinaclip** (by 0.010 at 512k) and on dbpedia
+  (0.987 vs 0.984), level with NCVis+ without the global term there.
 - **Orphans** (none of a point's 5 nearest map neighbours among its 15 true neighbours) and
-  **stranded points** (in a group of at most 4 with no such link to the rest of the map): at 512k
-  16.9% and 14.6%, the fewest of all benchmarked methods (openTSNE 21.6% / 36.4%, AnchorMap
-  29.5% / 47.7%; 2f77016: 51.6% / 62.7%). At 100k (14.2% / 10.8%) and 10k (9.9% / 7.3%) lance
-  and openTSNE leave fewer orphans.
-- **Cost at 512k:** 1.4× the time of NCVis+ 2f77016 and +0.2 GB; still about 3× faster than
+  **stranded points** (in a group of at most 4 with no such link to the rest of the map) on
+  jinaclip: 3.7% / 3.0% at 10k, 6.8% / 5.9% at 100k, 9.5% / 9.3% at 512k, the fewest of all
+  benchmarked methods at 10k and 512k and the fewest stranded at 100k (openTSNE at 512k
+  21.6% / 36.4%, AnchorMap 29.5% / 47.7%; 2f77016: 51.6% / 62.7%). On dbpedia 3.2% / 4.4%, where a
+  t-SNE-style layout (lance) leaves under 1%.
+- **Cost at 512k:** 1.6× the time of NCVis+ 2f77016 and +0.2 GB; still more than 2× faster than
   manifolds-rs t-SNE and a third of its memory.
 
 Caveats:
@@ -90,7 +91,7 @@ Caveats:
 - **NCVis+ times were measured at a different time from the t-SNE times,** on the same host.
   During the current run one core of the host was busy with a foreign process; the global term's
   OpenMP barriers make it sensitive to that, so its times may be somewhat pessimistic.
-- **NCVis+ rows:** drbench `ncvis-plus-rinnd-default` at ncvis-plus 4138127, mean of 3 seeds, on the cached RINND graph
+- **NCVis+ rows:** drbench `ncvis-plus-rinnd-default` at ncvis-plus 9780281, mean of 3 seeds, on the cached RINND graph
   (its build time is included in the time column). End-to-end times at 512k vary ~±10% between
   runs; the layout kernel alone varies <3%. The 2f77016 rows are the previous release (50 epochs,
   10 negatives, no global term) from the drbench scaling rerun.
@@ -113,7 +114,7 @@ The tuning was done on 100k subsets and checked at 512k. Measured, per change:
 | 100 epochs × 5 negatives instead of 50 × 10 | about equal cost, local up, a third fewer orphans |
 | one-sided kNN edges at half weight | orphans −4 points, local −0.0005 |
 | global term (below), data distances in the full input space | global 0.177 → 0.326, local up |
-| orphan repair after the layout (below) | orphans 26.7% → 14.2%, stranded 31.3% → 10.8%, local +0.001, global unchanged |
+| orphan repair after the layout (below) | orphans 26.7% → 6.8%, stranded 31.3% → 5.9%, local +0.003, global −0.004 |
 
 The blocks remove a serial chain: with per-sample updates each sample waits for the previous
 one's `powf`, `expf` and divisions. Layout time and quality at 36 threads, 3 seeds (jinaclip):
@@ -153,28 +154,40 @@ of the rank order of 512-d distances, and measuring on them stops global at 0.22
 More smoothing hops, ending the term early, smaller samples and rank, fuzzy or perplexity edge
 weights did not help.
 
-**Orphan repair.** A point is an orphan when none of its 5 nearest map neighbours is in its kNN
-list; a group of up to 4 points linked only to each other is stranded. After the layout, each such
-unit moves, shape kept, beside the best-ranked member of the tightest group of its kNN lists in
-the map, over up to 8 passes (later moves can cut other points off). Long moves are what cost global
-structure, with exact kNN lists as much as with RINND, so moves longer than 0.2× the RMS map
-spread are skipped. On cached layouts, seed 0 (drbench scores, local on 10k anchors):
+**Orphan repair** (after lance's stranded cleanup). A point links to those of its 5 nearest map
+neighbours that are in its kNN list. After the layout three kinds of units move:
 
-| data | orphan cap | local | global | orphans | stranded |
+- **orphans:** points without links;
+- **islands:** groups of 2–4 points linked only to each other (shape kept);
+- **hangers:** points with one link whose other list members sit together in a group farther away.
+
+An orphan or hanger takes its dependents along (points all of whose links lead into it), so a
+move strands no one: moving lone orphans alone, as lance does, strands their neighbours, and on
+our layouts (27% orphans at 100k before repair) that left more orphans, not fewer. A unit moves to
+the nearest group of its kNN lists that holds at least a quarter of the tightest group's count; the
+tightest group means longer moves, more global loss and more orphans left. Before moving, suspects
+(no link, one link through a low-ranked list entry, island members) get their list replaced by
+the exact 15 nearest among their list and its members' lists, which removes wrong entries that
+fake a link. Up to 32 passes; later passes recompute only the points a move can affect. On cached
+layouts, seed 0, local on 10k anchors (the 4138127 row is from the same seed's layout built on
+another machine, whose unrepaired scores differ by < 0.001 and 0.3 points):
+
+| data | repair | local | global | orphans | stranded |
 |---|---|---|---|---|---|
-| jinaclip 100k | no repair | 0.9622 | 0.3315 | 26.9% | 31.6% |
-| | 0.2 (default) | 0.9635 | 0.3310 | 14.1% | 10.8% |
-| | none | 0.9663 | 0.3137 | 10.9% | 5.8% |
-| dbpedia 100k | no repair | 0.9852 | 0.4304 | 16.4% | 22.2% |
-| | 0.2 (default) | 0.9858 | 0.4300 | 7.2% | 7.0% |
-| | none | 0.9880 | 0.4230 | 5.4% | 3.9% |
-| dbpedia 10k | no repair | 0.9586 | 0.4356 | 6.5% | 9.2% |
-| | 0.2 (default) | 0.9590 | 0.4351 | 4.7% | 5.6% |
-| | none | 0.9646 | 0.4232 | 2.2% | 1.4% |
+| jinaclip 100k | none | 0.9626 | 0.3315 | 27.2% | 31.7% |
+| | 4138127 (tightest group, cap 0.2, 8 passes) | 0.9635 | 0.3310 | 14.1% | 10.8% |
+| | lance's pass, ported | 0.9591 | 0.3106 | 16.5% | 21.0% |
+| | default | 0.9654 | 0.3272 | 6.8% | 6.0% |
+| jinaclip 512k | none | 0.9737 | 0.3306 | 42.7% | 53.0% |
+| | default | 0.9800 | 0.3288 | 9.6% | 9.4% |
+| dbpedia 100k | none | 0.9847 | 0.4302 | 16.4% | 22.5% |
+| | default | 0.9876 | 0.4292 | 3.3% | 4.4% |
 
-The repair takes 0.5 s at 100k on 8 threads. In the drbench runs (3 seeds, 36 threads) it gains
-most at 512k: orphans 42.4% → 16.9%, stranded 52.6% → 14.6%, local 0.9735 → 0.9772, global
-unchanged (0.338), +1.3 s. At 10k global drops 0.004 (0.330 → 0.326).
+More passes keep helping (512k orphans: 8 passes 17.6%, 32 passes 9.6%). A distance cap, or a
+per-move check that the point's correlation with landmark distances does not drop, trade orphans
+for global along the same curve and are off by default (`orphan_max_move`). The repair takes
+1.2 s at 100k and 6 s at 512k (36 threads); the list check is ~40% of that and gains 0.4–0.6
+points of orphans and stranded.
 
 Details of the local phase matter (experiment log: [#1](https://github.com/SeanPedersen/ncvis-plus/issues/1)):
 
@@ -219,9 +232,9 @@ Tried and dropped:
 | `global_mix` | 0.9 | share of a point's global step passed on to its graph neighbours |
 | `global_reuse`, `global_steps` | 4, 1 | epochs a sample is reused for; global steps per epoch |
 | `global_dims` | None | measure data distances on PCA scores of this many dimensions instead of X (cheaper, worse) |
-| `orphan_passes` | 8 | passes of the orphan repair (2D and 3D only); 0 turns it off |
-| `orphan_unit` | 4 | largest group without links to the rest of the map that moves as a unit; 1 moves single orphans only |
-| `orphan_max_move` | 0.2 | longest repair move, in RMS map spread; 0 = no limit (fewest orphans and higher local, but lower global) |
+| `orphan_passes` | 32 | passes of the orphan repair (2D and 3D only); 0 turns it off |
+| `orphan_unit` | 4 | largest island (or orphan with its dependents) that moves as a unit; 1 moves single points only |
+| `orphan_max_move` | 0 | longest repair move, in RMS map spread; 0 = no limit. 0.2 keeps global within 0.001 of the unrepaired layout at the cost of about twice the orphans |
 | `global_start`, `global_end`, `global_fade` | 0, None, 0.2 | share of the run where the term is on (None = until the local phase) and the share over which it fades out |
 | `min_dist`, `spread` | 0.001, 1.0 | kernel shape via (a, b), as in UMAP; or pass `a`, `b` directly |
 | `learning_rate` | 2.0 | |
