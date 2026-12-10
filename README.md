@@ -34,13 +34,14 @@ The measures:
 - **global:** Spearman ρ between high-dimensional and 2D distances of 1M random point pairs.
 
 Setup: mean of 2–3 seeds, 36 threads (i9-7980XE). Time and peak RAM are end to end, kNN graph
-included. Every method gets a RINND graph: k = 90 for t-SNE, 15 for the others.
+included. Methods that accept a precomputed graph use RINND: k = 90 for t-SNE, 15 for the others. Lance and AnchorMap build their own.
 
 **`jinaclip-512-1m`, 512k points** (512-d image-text embeddings)
 
 | method | local | global | time | peak RAM |
 |---|---|---|---|---|
-| **NCVis+** | **0.980** | **0.336** | 31.4 s | 2.0 GB |
+| **NCVis+** | **0.980** | 0.336 | 31.4 s | 2.1 GB |
+| lance | 0.975 | **0.480** | 43.7 s | 1.8 GB |
 | NCVis+ 2f77016 (no global term) | 0.971 | 0.173 | 19.5 s | 1.8 GB |
 | AnchorMap | 0.941 | 0.290 | 146 s | 9.0 GB |
 | openTSNE FFT | 0.970 | 0.168 | 242 s | 4.2 GB |
@@ -61,7 +62,8 @@ included. Every method gets a RINND graph: k = 90 for t-SNE, 15 for the others.
 
 | method | local | global | time | peak RAM |
 |---|---|---|---|---|
-| **NCVis+** | **0.965** | **0.324** | 8.6 s | 0.90 GB |
+| **NCVis+** | **0.966** | 0.324 | 8.8 s | 0.9 GB |
+| lance | 0.962 | **0.433** | 14.6 s | 0.5 GB |
 | NCVis+ 2f77016 (no global term) | 0.961 | 0.177 | 4.2 s | 0.5 GB |
 | AnchorMap | 0.929 | 0.320 | 45 s | 2.5 GB |
 | openTSNE FFT | 0.958 | 0.202 | 83 s | 1.6 GB |
@@ -70,17 +72,16 @@ included. Every method gets a RINND graph: k = 90 for t-SNE, 15 for the others.
 
 What the tables show:
 
-- **Global structure is the highest of all methods on all three data sets:** 0.32–0.34 on jinaclip
-  against t-SNE's 0.19–0.21 and AnchorMap's 0.29–0.32, 0.43 on dbpedia against 0.28. At 10k
-  jinaclip AnchorMap is higher (0.369 vs 0.323).
+- **Global structure:** lance is higher on jinaclip at 100k and 512k (0.433 and 0.480 vs
+  0.324 and 0.336). AnchorMap is higher at 10k (0.369 vs 0.320). On dbpedia NCVis+ scores 0.43
+  against t-SNE's 0.28 in the earlier runs.
 - **Locally it is above both t-SNE implementations on jinaclip** (by 0.010 at 512k) and on dbpedia
   (0.987 vs 0.984), level with NCVis+ without the global term there.
 - **Orphans** (none of a point's 5 nearest map neighbours among its 15 true neighbours) and
   **stranded points** (in a group of at most 4 with no such link to the rest of the map) on
-  jinaclip: 2.2% / 0.7% at 10k, 4.1% / 2.2% at 100k, 9.5% / 9.3% at 512k, the fewest of all
-  benchmarked methods at every N (openTSNE at 512k 21.6% / 36.4%, AnchorMap 29.5% / 47.7%;
-  2f77016: 51.6% / 62.7%). On dbpedia 1.1% / 1.1%; a t-SNE-style layout (lance) leaves
-  0.3% / 0.7% there.
+  jinaclip: 2.1% / 0.6% at 10k, 4.1% / 2.1% at 100k, 9.5% / 9.3% at 512k. Lance scores
+  1.3% / 0.5%, 3.7% / 2.8%, and 6.3% / 6.2% respectively. On dbpedia NCVis+ scores 1.1% / 1.1%
+  in the earlier run; an earlier lance build scored 0.3% / 0.7%.
 - **Cost at 512k:** 1.6× the time of NCVis+ 2f77016 and +0.2 GB; still more than 2× faster than
   manifolds-rs t-SNE and a third of its memory.
 
@@ -92,13 +93,12 @@ Caveats:
 - **NCVis+ times were measured at a different time from the t-SNE times,** on the same host.
   During the current run one core of the host was busy with a foreign process; the global term's
   OpenMP barriers make it sensitive to that, so its times may be somewhat pessimistic.
-- **NCVis+ rows:** drbench `ncvis-plus-rinnd-default` at ncvis-plus afcafe1, mean of 3 seeds, on the cached RINND graph
+- **NCVis+ rows:** jinaclip was rerun at ncvis-plus edc8f84 (implementation afcafe1); dbpedia is the earlier afcafe1 run. Lance is b7f88df. Each NCVis+ row uses drbench `ncvis-plus-rinnd-default`, mean of 3 seeds, on the cached RINND graph
   (its build time is included in the time column; the second search for the repair lists runs inside the fit). End-to-end times at 512k vary ~±10% between
   runs; the layout kernel alone varies <3%. The 2f77016 rows are the previous release (50 epochs,
   10 negatives, no global term) from the drbench scaling rerun.
-- **How local is scored:** at 512k, and for NCVis+ at 100k, local is estimated on 10k fixed anchor
-  points (ranks exact over all N). On stored t-SNE embeddings at 100k this matches exact scoring
-  within 0.0005.
+- **How local is scored:** at 512k local is estimated on 10k fixed anchor points (ranks exact over all N).
+  The refreshed jinaclip 100k scores use every point; the earlier NCVis+ dbpedia score uses 10k anchors.
 
 ## What changed and why
 
