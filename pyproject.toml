@@ -18,6 +18,20 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Visualization",
 ]
 
+[project.urls]
+Homepage = "https://github.com/SeanPedersen/ncvis-plus"
+Issues = "https://github.com/SeanPedersen/ncvis-plus/issues"
+
+[tool.cibuildwheel]
+build = "cp311-* cp312-* cp313-* cp314-*"
+skip = "*-musllinux_* *-win* *-manylinux_i686"
+test-requires = ["pytest>=8", "scikit-learn>=1.5", "scipy>=1.13"]
+test-command = "python -m pytest {project}/tests -q"
+environment = { OMP_NUM_THREADS = "2", OPENBLAS_NUM_THREADS = "1" }
+
+[tool.cibuildwheel.linux]
+manylinux-x86_64-image = "manylinux_2_28"
+
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.8", "scikit-learn>=1.5", "scipy>=1.13"]
 

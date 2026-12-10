@@ -3,6 +3,12 @@
 2D projections with local structure above t-SNE FFT and global structure well above it, about 3×
 faster than t-SNE FFT and using a third of its memory at 512k points.
 
+Install from PyPI with Python 3.11 or later:
+
+```bash
+pip install ncvis-plus
+```
+
 NCVis+ is a fork of [NCVis](https://github.com/stat-ml/ncvis) (Artemenkov & Panov, 2020). It keeps NCVis's
 noise-contrastive objective and changes seven things around it:
 
