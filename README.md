@@ -17,7 +17,8 @@ noise-contrastive objective and changes seven things around it:
   each point instead of from the whole data set.
 - **RINND as the default kNN graph.**
 - **Orphan repair after the layout:** points cut off from their kNN neighbours in the map (alone,
-  in small islands, or hanging on one wrong link) move back beside them.
+  in small islands, or hanging on one wrong link) move back beside them, judged by the lists of a
+  second, wider kNN search up to 200k points.
 
 ```python
 from ncvis_plus import NCVisPlus
@@ -50,7 +51,7 @@ included. Every method gets a RINND graph: k = 90 for t-SNE, 15 for the others.
 
 | method | local | global | time | peak RAM |
 |---|---|---|---|---|
-| **NCVis+** | **0.987** | **0.428** | 7.2 s | 0.55 GB |
+| **NCVis+** | **0.987** | **0.428** | 8.1 s | 0.92 GB |
 | NCVis+ 2f77016 (no global term) | **0.987** | 0.284 | 3.6 s | 0.7 GB |
 | openTSNE FFT | 0.984 | 0.278 | 79 s | 1.2 GB |
 | manifolds-rs t-SNE FFT | 0.983 | 0.284 | 21 s | 1.4 GB |
@@ -60,7 +61,7 @@ included. Every method gets a RINND graph: k = 90 for t-SNE, 15 for the others.
 
 | method | local | global | time | peak RAM |
 |---|---|---|---|---|
-| **NCVis+** | **0.966** | **0.325** | 7.9 s | 0.56 GB |
+| **NCVis+** | **0.965** | **0.324** | 8.6 s | 0.90 GB |
 | NCVis+ 2f77016 (no global term) | 0.961 | 0.177 | 4.2 s | 0.5 GB |
 | AnchorMap | 0.929 | 0.320 | 45 s | 2.5 GB |
 | openTSNE FFT | 0.958 | 0.202 | 83 s | 1.6 GB |
@@ -76,10 +77,10 @@ What the tables show:
   (0.987 vs 0.984), level with NCVis+ without the global term there.
 - **Orphans** (none of a point's 5 nearest map neighbours among its 15 true neighbours) and
   **stranded points** (in a group of at most 4 with no such link to the rest of the map) on
-  jinaclip: 3.7% / 3.0% at 10k, 6.8% / 5.9% at 100k, 9.5% / 9.3% at 512k, the fewest of all
-  benchmarked methods at 10k and 512k and the fewest stranded at 100k (openTSNE at 512k
-  21.6% / 36.4%, AnchorMap 29.5% / 47.7%; 2f77016: 51.6% / 62.7%). On dbpedia 3.2% / 4.4%, where a
-  t-SNE-style layout (lance) leaves under 1%.
+  jinaclip: 2.2% / 0.7% at 10k, 4.1% / 2.2% at 100k, 9.5% / 9.3% at 512k, the fewest of all
+  benchmarked methods at every N (openTSNE at 512k 21.6% / 36.4%, AnchorMap 29.5% / 47.7%;
+  2f77016: 51.6% / 62.7%). On dbpedia 1.1% / 1.1%; a t-SNE-style layout (lance) leaves
+  0.3% / 0.7% there.
 - **Cost at 512k:** 1.6× the time of NCVis+ 2f77016 and +0.2 GB; still more than 2× faster than
   manifolds-rs t-SNE and a third of its memory.
 
@@ -91,8 +92,8 @@ Caveats:
 - **NCVis+ times were measured at a different time from the t-SNE times,** on the same host.
   During the current run one core of the host was busy with a foreign process; the global term's
   OpenMP barriers make it sensitive to that, so its times may be somewhat pessimistic.
-- **NCVis+ rows:** drbench `ncvis-plus-rinnd-default` at ncvis-plus 9780281, mean of 3 seeds, on the cached RINND graph
-  (its build time is included in the time column). End-to-end times at 512k vary ~±10% between
+- **NCVis+ rows:** drbench `ncvis-plus-rinnd-default` at ncvis-plus afcafe1, mean of 3 seeds, on the cached RINND graph
+  (its build time is included in the time column; the second search for the repair lists runs inside the fit). End-to-end times at 512k vary ~±10% between
   runs; the layout kernel alone varies <3%. The 2f77016 rows are the previous release (50 epochs,
   10 negatives, no global term) from the drbench scaling rerun.
 - **How local is scored:** at 512k, and for NCVis+ at 100k, local is estimated on 10k fixed anchor
@@ -115,6 +116,7 @@ The tuning was done on 100k subsets and checked at 512k. Measured, per change:
 | one-sided kNN edges at half weight | orphans −4 points, local −0.0005 |
 | global term (below), data distances in the full input space | global 0.177 → 0.326, local up |
 | orphan repair after the layout (below) | orphans 26.7% → 6.8%, stranded 31.3% → 5.9%, local +0.003, global −0.004 |
+| repair lists from a second search at k = 30 (up to 200k points) | orphans 6.8% → 4.1%, stranded 5.9% → 2.2%, local −0.0005, +0.7 s, +0.35 GB peak |
 
 The blocks remove a serial chain: with per-sample updates each sample waits for the previous
 one's `powf`, `expf` and divisions. Layout time and quality at 36 threads, 3 seeds (jinaclip):
@@ -188,6 +190,25 @@ per-move check that the point's correlation with landmark distances does not dro
 for global along the same curve and are off by default (`orphan_max_move`). The repair takes
 1.2 s at 100k and 6 s at 512k (36 threads); the list check is ~40% of that and gains 0.4–0.6
 points of orphans and stranded.
+
+**The repair is limited by its lists.** With RINND's k = 15 lists (recall@15 ~0.89) a wrong entry
+that happens to sit nearby hides an orphan. On dbpedia, orphans after the repair fall with the
+recall of the lists alone (seed 0, same layout; local and global unchanged in every row):
+
+| repair lists | recall@15 | orphans | stranded |
+|---|---|---|---|
+| RINND k = 15 (+ list check) | 0.895 | 3.3% | 4.4% |
+| first 15 of RINND k = 20 | 0.957 | 1.6% | 1.9% |
+| first 15 of RINND k = 30 | 0.977 | 1.0% | 0.9% |
+| exact 15-NN | 1 | 0.6% | 0.2% |
+
+So up to 200k points NCVis+ runs a second RINND search at k = 30 (`orphan_neighbors`) and repairs
+with its first 15 columns; the list check then adds nothing and is skipped. The layout itself
+keeps training on the k = 15 graph: training on the better lists costs local −0.002. At 512k the
+wider lists cut orphans 9.6% → 6.3% too, but cost local −0.0006 and ~22% fit time, so they stay off
+there. The raw layout is where the rest of the gap to lance lies (dbpedia: 16.6% orphans before
+repair, lance 2.8%); epochs, negatives, a longer local phase, the kernel tail and a kNN-smoothed
+init did not bring it below ~12.5%.
 
 Details of the local phase matter (experiment log: [#1](https://github.com/SeanPedersen/ncvis-plus/issues/1)):
 
