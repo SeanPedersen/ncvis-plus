@@ -36,10 +36,12 @@ constexpr size_t ROW_BLOCK = 4;           // sampled rows that share each load o
 
 // The data side is a small dense distance block (rows x landmarks over all features): built for
 // the widest SIMD the CPU has, as the rest of the library is compiled for baseline x86-64.
+#ifndef NCVIS_SIMD_CLONES
 #if defined(__GNUC__) && defined(__x86_64__)
 #define NCVIS_SIMD_CLONES __attribute__((target_clones("avx512f", "avx2", "default")))
 #else
 #define NCVIS_SIMD_CLONES
+#endif
 #endif
 
 // Squared distances from ROW_BLOCK data rows to every landmark (columns = landmark data

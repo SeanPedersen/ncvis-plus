@@ -342,12 +342,23 @@ RepairStats repair_orphans(const int64_t *knn, size_t n_points, size_t k, float 
     if (n_points < 2 || (dim != 2 && dim != 3)) {
         return {};
     }
-    const orphan_repair::Params p{params.map_neighbors, params.max_unit, params.group_radii, params.offset_radii,
-                                  params.cell_points, params.max_passes, params.max_move,
-                                  params.seed, params.n_threads};
+    orphan_repair::Params p;
+    p.map_neighbors = params.map_neighbors;
+    p.max_unit = params.max_unit;
+    p.group_radii = params.group_radii;
+    p.offset_radii = params.offset_radii;
+    p.cell_points = params.cell_points;
+    p.max_passes = params.max_passes;
+    p.max_hanger_links = params.max_hanger_links;
+    p.max_move = params.max_move;
+    p.group_share = params.group_share;
+    p.X = params.X;
+    p.n_features = params.n_features;
+    p.seed = params.seed;
+    p.n_threads = params.n_threads;
     const orphan_repair::Stats stats = dim == 2 ? orphan_repair::repair<2>(knn, n_points, k, Y, p)
                                                 : orphan_repair::repair<3>(knn, n_points, k, Y, p);
-    return {stats.passes, stats.moved_points, stats.moved_units};
+    return {stats.passes, stats.moved_points, stats.moved_units, stats.checked_points};
 }
 
 }  // namespace ncvis

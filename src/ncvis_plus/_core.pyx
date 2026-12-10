@@ -4,7 +4,7 @@
 import numpy as np
 
 cimport numpy as cnp
-from libc.stdint cimport int64_t, uint32_t, uint64_t
+from libc.stdint cimport int64_t, uint8_t, uint32_t, uint64_t
 from libcpp.vector cimport vector
 
 cnp.import_array()
@@ -34,13 +34,16 @@ cdef extern from "ncvis.hpp" namespace "ncvis":
         size_t map_neighbors, max_unit
         float group_radii, offset_radii, cell_points
         uint32_t max_passes
-        float max_move
+        uint8_t max_hanger_links
+        float max_move, group_share
+        const float *X
+        size_t n_features
         uint64_t seed
         int n_threads
 
     cdef cppclass RepairStats:
         uint32_t passes
-        uint64_t moved_points, moved_units
+        uint64_t moved_points, moved_units, checked_points
 
     void c_hnsw_knn "ncvis::hnsw_knn"(const float *X, size_t n_points, size_t dim, size_t k,
                                       size_t M, size_t ef_construction, size_t ef_search,
@@ -102,10 +105,14 @@ def embed(const int64_t[:, ::1] knn, float[:, ::1] Y, float a, float b, float le
 
 def repair_orphans(const int64_t[:, ::1] knn, float[:, ::1] Y, size_t map_neighbors, size_t max_unit,
                    float group_radii, float offset_radii, float cell_points, uint32_t max_passes,
-                   float max_move, uint64_t seed, int n_threads):
-    """Move points and groups of up to `max_unit` points cut off from their kNN neighbours in
-    Y (2D/3D) back beside them, in place; moves longer than `max_move` x the RMS map spread
-    (0 = no limit) are skipped. Returns (passes, moved points, moved units)."""
+                   float max_move, uint64_t seed, int n_threads, const float[:, ::1] X=None,
+                   uint8_t max_hanger_links=1, float group_share=1):
+    """Move orphans, islands of up to `max_unit` points and hangers cut off from their kNN
+    neighbours in Y (2D/3D) back beside them, in place; moves longer than `max_move` x the RMS map
+    spread (0 = no limit) are skipped. With X (rows as in knn), suspects' lists are first verified
+    against their exact 2-hop k nearest. Returns (passes, moved points, moved units, checked points)."""
+    if X is not None and X.shape[0] != knn.shape[0]:
+        raise ValueError(f"X has {X.shape[0]} rows, knn {knn.shape[0]}")
     cdef RepairParams params
     params.map_neighbors = map_neighbors
     params.max_unit = max_unit
@@ -114,9 +121,14 @@ def repair_orphans(const int64_t[:, ::1] knn, float[:, ::1] Y, size_t map_neighb
     params.cell_points = cell_points
     params.max_passes = max_passes
     params.max_move = max_move
+    params.max_hanger_links = max_hanger_links
+    params.group_share = group_share
+    if X is not None:
+        params.X = &X[0, 0]
+        params.n_features = X.shape[1]
     params.seed = seed
     params.n_threads = n_threads
     cdef RepairStats stats
     with nogil:
         stats = c_repair_orphans(&knn[0, 0], knn.shape[0], knn.shape[1], &Y[0, 0], Y.shape[1], params)
-    return stats.passes, stats.moved_points, stats.moved_units
+    return stats.passes, stats.moved_points, stats.moved_units, stats.checked_points

@@ -131,16 +131,20 @@ def orphan_share(Y, knn, map_neighbors=5):
 @pytest.mark.parametrize("n_components", [2, 3])
 def test_orphan_repair_brings_scattered_points_back_independent_of_threads(blobs, n_components):
     X, _ = blobs
-    X = X[:1000]
+    X = np.ascontiguousarray(X[:1000], dtype=np.float32)
     knn = np.argsort(np.linalg.norm(X[:, None] - X[None], axis=2), axis=1)[:, 1:16].astype(np.int64)
     Y = NCVisPlus(n_components, orphan_passes=0, random_state=0).fit_transform(X, knn_indices=knn)
     rng = np.random.default_rng(0)
     scattered = rng.choice(len(Y), 50, replace=False)
     Y[scattered] = rng.uniform(Y.min(axis=0), Y.max(axis=0), (50, n_components)).astype(np.float32)
+    # Wrong list entries the exact 2-hop check has to push out.
+    noisy = knn.copy()
+    noisy[scattered, -3:] = rng.integers(0, len(X), (50, 3))
     repaired = {}
     for threads in (1, 4):
         repaired[threads] = Y.copy()
-        passes, moved, _ = _core.repair_orphans(knn, repaired[threads], 5, 4, 2.0, 0.5, 16.0, 8, 0, 7, threads)
-        assert passes >= 1 and moved >= 40
+        passes, moved, _, checked = _core.repair_orphans(noisy, repaired[threads], 5, 4, 2.0, 1.0, 16.0, 32, 0, 7,
+                                                         threads, X, 1, 0.25)
+        assert passes >= 1 and moved >= 40 and checked >= 50
     assert np.array_equal(repaired[1], repaired[4])
     assert orphan_share(repaired[1], knn) < orphan_share(Y, knn) / 2

@@ -65,12 +65,16 @@ void optimize(const Graph &graph, float *Y, size_t n_points, const LayoutParams 
 
 struct RepairParams {
     size_t map_neighbors = 5;     // a point links to a kNN neighbour among its nearest map neighbours
-    size_t max_unit = 4;          // largest group without outside links that moves as a unit
+    size_t max_unit = 4;          // largest island (group linked only to itself) that moves as a unit
     float group_radii = 2.f;      // diameter of the target group, in median map-neighbour radii
-    float offset_radii = 0.5f;    // side of the random landing offset, in the same unit
+    float offset_radii = 1.f;     // side of an island's random landing offset, in the same unit
     float cell_points = 16.f;     // grid cell size for the map-neighbour search
     uint32_t max_passes = 8;
+    uint8_t max_hanger_links = 1; // points with this many links or fewer may be hangers (0 = none)
     float max_move = 0.f;         // longest move, in RMS map spread (0 = no limit)
+    float group_share = 1.f;      // targets: nearest group with this share of the tightest one's count
+    const float *X = nullptr;     // data [n_points, n_features] for the exact list check (nullptr: none)
+    size_t n_features = 0;
     uint64_t seed = 0;
     int n_threads = 1;
 };
@@ -79,6 +83,7 @@ struct RepairStats {
     uint32_t passes = 0;
     uint64_t moved_points = 0;
     uint64_t moved_units = 0;
+    uint64_t checked_points = 0;
 };
 
 // Moves points and small groups cut off from their kNN neighbours in Y [n_points, dim] (2D/3D)

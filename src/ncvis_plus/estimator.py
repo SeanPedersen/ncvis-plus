@@ -20,12 +20,13 @@ Defaults (tuned on 512-d text and image embeddings, 100k-512k points, against t-
   the source point (cells of max(64, N / 2000) points), the mixture density in the NCE ratio.
   Starting it earlier, or a fixed partition (k-means / grid cells), breaks the separation between
   clusters.
-- Orphan repair (2D/3D, orphan_repair.hpp): after the layout, points and groups of up to 4 points
-  with no kNN neighbour among their 5 nearest map neighbours move beside the tightest group of their
-  kNN lists, up to 8 passes. Moves longer than 0.2 x the RMS map spread are skipped: the long moves
-  cost all of the global loss (jinaclip 100k: global -0.018 uncapped, -0.0005 capped), with exact
-  kNN lists as much as with RINND. Capped, orphans 26.9% -> 14.1%, stranded 31.6% -> 10.8%, local
-  +0.001, 0.5 s at 100k.
+- Orphan repair (2D/3D, orphan_repair.hpp, after lance's stranded cleanup): after the layout,
+  orphans (no kNN neighbour among their 5 nearest map neighbours), islands of up to 4 points linked
+  only to each other and hangers move beside the nearest group of their kNN lists that holds at
+  least a quarter of the tightest one's count, an orphan or hanger together with the points that
+  depend on it alone, up to 32 passes; suspects' lists are first checked against their exact 2-hop
+  neighbours on X. jinaclip 512k: orphans 42.7% -> 9.6%, stranded 53.0% -> 9.4%, local +0.006,
+  global -0.002; 6 s at 36 threads.
 """
 
 import os
@@ -49,12 +50,16 @@ AUTO_CELLS = 2000  # auto cell size: N / AUTO_CELLS points, at least MIN_CELL_PO
 # grows with N (half the points, at least MIN_GLOBAL_POINTS).
 MIN_GLOBAL_POINTS = 65_536
 # Orphan repair: a point is cut off when none of its ORPHAN_MAP_NEIGHBORS nearest map neighbours
-# is in its kNN list (drbench's orphan definition with k = 15). Target group diameter and landing
-# offset in median map-neighbour radii; halving or doubling either changed little.
+# is in its kNN list (drbench's orphan definition with k = 15). Target group diameter and an
+# island's landing offset in median map-neighbour radii. Targets: the nearest group with at least
+# ORPHAN_GROUP_SHARE of the tightest group's count (1 = the tightest, as lance: longer moves, more
+# global loss and more orphans left).
 ORPHAN_MAP_NEIGHBORS = 5
 ORPHAN_GROUP_RADII = 2.0
-ORPHAN_OFFSET_RADII = 0.5
+ORPHAN_OFFSET_RADII = 1.0
 ORPHAN_CELL_POINTS = 16.0
+ORPHAN_HANGER_LINKS = 1
+ORPHAN_GROUP_SHARE = 0.25
 AUTO_GLOBAL_SHARE = 0.5
 
 
@@ -80,9 +85,9 @@ class NCVisPlus:
         global_start: float = 0.0,
         global_end: float | None = None,
         global_fade: float = 0.2,
-        orphan_passes: int = 8,
+        orphan_passes: int = 32,
         orphan_unit: int = 4,
-        orphan_max_move: float = 0.2,
+        orphan_max_move: float = 0.0,
         min_dist: float = 0.001,
         spread: float = 1.0,
         a: float | None = None,
@@ -154,18 +159,21 @@ class NCVisPlus:
                     global_data, self._global_plan(local_phase[0]), self.global_steps,
                     self._global_points(len(X)), self.global_landmarks, self.global_mix,
                     self.global_reuse)
-        self.orphan_repair_ = self._repair_orphans(knn, Y, seed, n_threads)
+        self.orphan_repair_ = self._repair_orphans(knn, Y, X, seed, n_threads)
         self.embedding_ = Y
         return Y
 
-    def _repair_orphans(self, knn: np.ndarray, Y: np.ndarray, seed: int, n_threads: int) -> dict[str, int]:
+    def _repair_orphans(self, knn: np.ndarray, Y: np.ndarray, X: np.ndarray, seed: int,
+                        n_threads: int) -> dict[str, int]:
         """Move points cut off from their kNN neighbours in the map back beside them (2D/3D)."""
         if self.orphan_passes == 0 or self.n_components not in LOCAL_DIMS:
-            return {"passes": 0, "moved_points": 0, "moved_units": 0}
-        passes, moved_points, moved_units = _core.repair_orphans(
+            return {"passes": 0, "moved_points": 0, "moved_units": 0, "checked_points": 0}
+        passes, moved_points, moved_units, checked_points = _core.repair_orphans(
             knn, Y, ORPHAN_MAP_NEIGHBORS, self.orphan_unit, ORPHAN_GROUP_RADII, ORPHAN_OFFSET_RADII,
-            ORPHAN_CELL_POINTS, self.orphan_passes, self.orphan_max_move, seed, n_threads)
-        return {"passes": passes, "moved_points": moved_points, "moved_units": moved_units}
+            ORPHAN_CELL_POINTS, self.orphan_passes, self.orphan_max_move, seed, n_threads, X,
+            ORPHAN_HANGER_LINKS, ORPHAN_GROUP_SHARE)
+        return {"passes": passes, "moved_points": moved_points, "moved_units": moved_units,
+                "checked_points": checked_points}
 
     def _local_phase(self, n_points: int) -> tuple[int, float, float]:
         """(epochs, share, cell points) of the local phase; no epochs outside 2D/3D."""
