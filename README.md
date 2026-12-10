@@ -1,7 +1,7 @@
 # NCVis+
 
 2D projections with local structure above t-SNE FFT and global structure well above it, about 3×
-faster than t-SNE FFT and using a third of its memory at 512k points.
+faster than t-SNE FFT and using a third of its memory at 512k points. NCVis+ is a fork of [NCVis](https://github.com/stat-ml/ncvis) (Artemenkov & Panov, 2020).
 
 Install from PyPI with Python 3.11 or later:
 
@@ -9,8 +9,15 @@ Install from PyPI with Python 3.11 or later:
 pip install ncvis-plus
 ```
 
-NCVis+ is a fork of [NCVis](https://github.com/stat-ml/ncvis) (Artemenkov & Panov, 2020). It keeps NCVis's
-noise-contrastive objective and changes seven things around it:
+Usage:
+
+```python
+from ncvis_plus import NCVisPlus
+
+Y = NCVisPlus(random_state=0).fit_transform(X)
+```
+
+It keeps NCVis's noise-contrastive objective and changes seven things around it:
 
 - **PCA initialization:** with random or spectral starts NCVis loses global structure as N grows.
 - **Retuned defaults:** `min_dist` 0.001, learning rate 2, 100 epochs, one-sided kNN edges at half weight.
@@ -25,12 +32,6 @@ noise-contrastive objective and changes seven things around it:
 - **Orphan repair after the layout:** points cut off from their kNN neighbours in the map (alone,
   in small islands, or hanging on one wrong link) move back beside them, judged by the lists of a
   second, wider kNN search up to 200k points.
-
-```python
-from ncvis_plus import NCVisPlus
-
-Y = NCVisPlus(random_state=0).fit_transform(X)
-```
 
 ## Quality vs t-SNE
 
