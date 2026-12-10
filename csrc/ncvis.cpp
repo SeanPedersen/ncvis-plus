@@ -19,11 +19,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <stdexcept>
 
 #include <hnswlib/hnswlib.h>
 #include <pcg_random.hpp>
 
+#include "global_term.hpp"
 #include "local_noise.hpp"
 
 namespace ncvis {
@@ -61,7 +63,12 @@ void hnsw_knn(const float *X, size_t n_points, size_t dim, size_t k, size_t M,
     }
 }
 
-Graph symmetrize(const int64_t *indices, size_t n_points, size_t k, int n_threads) {
+Graph symmetrize(const int64_t *indices, size_t n_points, size_t k, float one_sided, int n_threads) {
+    struct Entry {
+        uint32_t target;
+        uint8_t directions;  // OUTGOING: target in kNN(i), INCOMING: i in kNN(target)
+    };
+    constexpr uint8_t OUTGOING = 1, INCOMING = 2, MUTUAL = OUTGOING | INCOMING;
     std::vector<size_t> degree(n_points, 0);
     for (size_t i = 0; i < n_points; ++i) {
         for (size_t j = 0; j < k; ++j) {
@@ -73,42 +80,58 @@ Graph symmetrize(const int64_t *indices, size_t n_points, size_t k, int n_thread
             ++degree[other];
         }
     }
-    Graph graph;
-    graph.offsets.assign(n_points + 1, 0);
+    std::vector<size_t> offsets(n_points + 1, 0);
     for (size_t i = 0; i < n_points; ++i) {
-        graph.offsets[i + 1] = graph.offsets[i] + degree[i];
+        offsets[i + 1] = offsets[i] + degree[i];
     }
-    graph.targets.resize(graph.offsets[n_points]);
-    std::vector<size_t> fill(graph.offsets.begin(), graph.offsets.end() - 1);
+    std::vector<Entry> entries(offsets[n_points]);
+    std::vector<size_t> fill(offsets.begin(), offsets.end() - 1);
     for (size_t i = 0; i < n_points; ++i) {
         for (size_t j = 0; j < k; ++j) {
             const size_t other = (size_t)indices[i * k + j];
-            graph.targets[fill[i]++] = (uint32_t)other;
-            graph.targets[fill[other]++] = (uint32_t)i;
+            entries[fill[i]++] = {(uint32_t)other, OUTGOING};
+            entries[fill[other]++] = {(uint32_t)i, INCOMING};
         }
     }
-    // Sort each row, drop duplicates and self loops, then compact.
+    // Sort each row, merge duplicates and drop self loops.
     std::vector<size_t> kept(n_points);
 #pragma omp parallel for num_threads(n_threads) schedule(dynamic, 1024)
     for (long long i = 0; i < (long long)n_points; ++i) {
-        uint32_t *row_begin = graph.targets.data() + graph.offsets[i];
-        uint32_t *row_end = graph.targets.data() + graph.offsets[i + 1];
-        std::sort(row_begin, row_end);
-        row_end = std::unique(row_begin, row_end);
-        row_end = std::remove(row_begin, row_end, (uint32_t)i);
-        kept[i] = (size_t)(row_end - row_begin);
+        Entry *row = entries.data() + offsets[i];
+        const size_t len = offsets[i + 1] - offsets[i];
+        std::sort(row, row + len, [](const Entry &x, const Entry &y) { return x.target < y.target; });
+        size_t out = 0;
+        for (size_t r = 0; r < len; ++r) {
+            if (row[r].target == (uint32_t)i) continue;
+            if (out > 0 && row[out - 1].target == row[r].target) {
+                row[out - 1].directions |= row[r].directions;
+            } else {
+                row[out++] = row[r];
+            }
+        }
+        kept[i] = out;
     }
-    size_t write = 0;
+    Graph graph;
+    graph.offsets.assign(n_points + 1, 0);
+    for (size_t i = 0; i < n_points; ++i) graph.offsets[i + 1] = graph.offsets[i] + kept[i];
+    graph.targets.resize(graph.offsets[n_points]);
+    const bool weighted = one_sided != 1.f;
+    if (weighted) graph.weights.resize(graph.offsets[n_points]);
+    size_t n_mutual = 0;
     for (size_t i = 0; i < n_points; ++i) {
-        const size_t read = graph.offsets[i];
-        std::copy(graph.targets.begin() + read, graph.targets.begin() + read + kept[i],
-                  graph.targets.begin() + write);
-        graph.offsets[i] = write;
-        write += kept[i];
+        for (size_t r = 0; r < kept[i]; ++r) {
+            const Entry &e = entries[offsets[i] + r];
+            const size_t at = graph.offsets[i] + r;
+            graph.targets[at] = e.target;
+            n_mutual += e.directions == MUTUAL;
+            if (weighted) graph.weights[at] = e.directions == MUTUAL ? 1.f : one_sided;
+        }
     }
-    graph.offsets[n_points] = write;
-    graph.targets.resize(write);
-    graph.targets.shrink_to_fit();
+    if (weighted && !graph.weights.empty()) {
+        const double mean = ((double)n_mutual + one_sided * (double)(graph.weights.size() - n_mutual)) /
+                            graph.weights.size();
+        for (float &w : graph.weights) w = (float)(w / mean);
+    }
     return graph;
 }
 
@@ -155,6 +178,7 @@ void optimize_dim(const Graph &graph, float *Y, size_t n_points, const LayoutPar
     const uint32_t max_noise = *std::max_element(params.noise_plan.begin(), params.noise_plan.end());
     const uint32_t *targets = graph.targets.data();
     const size_t *offsets = graph.offsets.data();
+    const float *edge_weights = graph.weights.empty() ? nullptr : graph.weights.data();
     float Q = 0.f;
     float Q_sum = 0.f;
 
@@ -172,6 +196,16 @@ void optimize_dim(const Graph &graph, float *Y, size_t n_points, const LayoutPar
         }
     };
     if (local_epochs > 0 && local_start == 0) rebuild_grid();
+    const bool has_global = HAS_LOCAL_PHASE<DIM> && params.global_data && params.global_steps > 0 &&
+                            params.global_plan.size() == (size_t)n_epochs;
+    std::unique_ptr<global_term::Term<GRID_DIM>> global;
+    if (has_global) {
+        global = std::make_unique<global_term::Term<GRID_DIM>>(
+            params.global_data, params.global_data_dim, n_points,
+            (uint32_t)std::min<size_t>(params.global_points, n_points),
+            (uint32_t)std::min<size_t>(params.global_landmarks, n_points), params.global_reuse,
+            params.seed, params.n_threads);
+    }
 
 #pragma omp parallel num_threads(params.n_threads)
     {
@@ -184,6 +218,13 @@ void optimize_dim(const Graph &graph, float *Y, size_t n_points, const LayoutPar
         Snapshot<DIM> snap(dim);
 
         for (int epoch = 0; epoch < n_epochs; ++epoch) {
+            if constexpr (HAS_LOCAL_PHASE<DIM>) {
+                if (has_global && params.global_plan[epoch] > 0) {
+                    for (uint32_t g = 0; g < params.global_steps; ++g) {
+                        global->step(Y, graph, params.global_plan[epoch], params.global_mix);
+                    }
+                }
+            }
             const float progress = (float)epoch / n_epochs;
             const float step = params.learning_rate * (1 - progress * progress);
             const uint32_t n_noise = params.noise_plan[epoch];
@@ -199,6 +240,7 @@ void optimize_dim(const Graph &graph, float *Y, size_t n_points, const LayoutPar
                     if (edge + prefetch_ahead < n_edges) {
                         __builtin_prefetch(Y + (size_t)targets[edge + prefetch_ahead] * dim);
                     }
+                    const float edge_step = edge_weights ? step * edge_weights[edge] : step;
                     others[0] = targets[edge];
                     drawn_local[0] = 0;
                     for (uint32_t s = 1; s <= n_noise; ++s) {
@@ -255,7 +297,7 @@ void optimize_dim(const Graph &graph, float *Y, size_t n_points, const LayoutPar
                                 w *= kernel_grad;
                             }
                             for (size_t c = 0; c < dim; ++c) {
-                                float shift = (yo[c] - snap.yi[c]) * w * step;
+                                float shift = (yo[c] - snap.yi[c]) * w * edge_step;
                                 shift = shift > max_shift ? max_shift : (shift < -max_shift ? -max_shift : shift);
                                 snap.delta[c] += shift;
                                 yo[c] -= shift;

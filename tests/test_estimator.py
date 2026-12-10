@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from scipy.stats import spearmanr
 from sklearn.datasets import make_blobs
 from sklearn.manifold import trustworthiness
 from sklearn.neighbors import KNeighborsClassifier
@@ -54,7 +55,10 @@ def test_single_thread_is_deterministic(blobs):
 
 @pytest.mark.parametrize("options", [{"init": "random"}, {"metric": "cosine"}, {"a": 1.0, "b": 1.0},
                                      {"n_components": 3}, {"n_components": 4}, {"local_epochs": 50},
-                                     {"local_share": 0.0}, {"local_cell_points": 1}])
+                                     {"local_share": 0.0}, {"local_cell_points": 1},
+                                     {"one_sided_weight": 1.0}, {"global_weight": 0.0},
+                                     {"global_dims": 8}, {"global_points": 10, "global_landmarks": 10_000},
+                                     {"global_reuse": 1, "global_mix": 0.0}])
 def test_options_produce_finite_layouts(blobs, options):
     X, _ = blobs
     Y = NCVisPlus(n_jobs=THREADS, random_state=0, **options).fit_transform(X)
@@ -76,13 +80,16 @@ def test_local_phase_is_deterministic_and_sharpens_neighbourhoods(blobs, n_compo
 def test_array_init_is_used(blobs):
     X, _ = blobs
     init = np.random.default_rng(0).standard_normal((N_POINTS, 2)).astype(np.float32)
-    model = NCVisPlus(init=init, n_epochs=1, n_negative=1, learning_rate=1e-6, n_jobs=THREADS)
+    model = NCVisPlus(init=init, n_epochs=1, n_negative=1, learning_rate=1e-6, global_weight=0,
+                      n_jobs=THREADS)
     assert np.allclose(model.fit_transform(X), init, atol=1e-3)
 
 
 @pytest.mark.parametrize("options", [{"knn": "annoy"}, {"init": "spectral"}, {"a": 1.0},
                                      {"metric": "manhattan"}, {"local_epochs": -1}, {"local_share": 1.0},
-                                     {"local_cell_points": 0}])
+                                     {"local_cell_points": 0}, {"one_sided_weight": 0},
+                                     {"global_weight": -1}, {"global_mix": 1.5}, {"global_steps": 0},
+                                     {"global_dims": 0}])
 def test_invalid_options_raise(blobs, options):
     X, _ = blobs
     with pytest.raises(ValueError):
@@ -93,3 +100,23 @@ def test_bad_knn_indices_raise(blobs):
     X, _ = blobs
     with pytest.raises(ValueError):
         NCVisPlus().fit_transform(X, knn_indices=np.full((N_POINTS, 5), N_POINTS))
+
+
+def pair_correlation(X, Y, n_pairs=20_000):
+    rng = np.random.default_rng(0)
+    first, second = rng.integers(0, len(X), (2, n_pairs))
+    data = np.linalg.norm(X[first] - X[second], axis=1)
+    layout = np.linalg.norm(Y[first] - Y[second], axis=1)
+    return spearmanr(data, layout).statistic
+
+
+@pytest.mark.parametrize("n_components", [2, 3])
+def test_global_term_is_deterministic_and_raises_pair_correlation(blobs, n_components):
+    X, labels = blobs
+    options = {"knn": "hnsw", "n_components": n_components, "n_jobs": 1, "random_state": 3}
+    plain = NCVisPlus(global_weight=0, **options).fit_transform(X)
+    with_global = NCVisPlus(**options).fit_transform(X)
+    assert np.array_equal(with_global, NCVisPlus(**options).fit_transform(X))
+    assert pair_correlation(X, with_global) > pair_correlation(X, plain)
+    assert cluster_accuracy(with_global, labels) > 0.98
+

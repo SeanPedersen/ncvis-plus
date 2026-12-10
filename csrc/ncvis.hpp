@@ -19,14 +19,19 @@ void hnsw_knn(const float *X, size_t n_points, size_t dim, size_t k, size_t M,
               size_t ef_construction, size_t ef_search, size_t seed, int n_threads,
               int64_t *indices_out);
 
-// Undirected neighbour lists as CSR: row i's neighbours are targets[offsets[i] .. offsets[i+1]).
+// Undirected neighbour lists as CSR: row i's neighbours are targets[offsets[i] .. offsets[i+1]),
+// with one weight per entry (empty = all 1).
 struct Graph {
     std::vector<size_t> offsets;
     std::vector<uint32_t> targets;
+    std::vector<float> weights;
 };
 
 // Union of the kNN graph [n_points, k] and its transpose, without duplicates or self loops.
-Graph symmetrize(const int64_t *indices, size_t n_points, size_t k, int n_threads);
+// A one-sided edge (j in kNN(i) but not i in kNN(j)) weighs `one_sided` relative to a mutual one,
+// normalized to mean 1: kNN hubs collect most one-sided edges, and at full weight they pull
+// unrelated points together. No weights are stored when one_sided == 1.
+Graph symmetrize(const int64_t *indices, size_t n_points, size_t k, float one_sided, int n_threads);
 
 struct LayoutParams {
     size_t dim;                       // embedding dimensions
@@ -42,6 +47,17 @@ struct LayoutParams {
     uint32_t local_epochs = 0;
     float local_share = 0.99f;
     float local_cell_points = 64.f;
+    // Global term (2D/3D only, see global_term.hpp): `global_steps` steps at the start of every
+    // epoch with a weight from `global_plan` (one entry per epoch, 0 = off), measured against the
+    // data rows `global_data` [n_points, global_data_dim].
+    const float *global_data = nullptr;
+    size_t global_data_dim = 0;
+    std::vector<float> global_plan;
+    uint32_t global_steps = 0;
+    uint32_t global_points = 65536;
+    uint32_t global_landmarks = 64;
+    uint32_t global_reuse = 1;        // steps that share one sample of points and landmarks
+    float global_mix = 0.5f;
 };
 
 // Optimizes Y [n_points, dim] in place, starting from its current values.

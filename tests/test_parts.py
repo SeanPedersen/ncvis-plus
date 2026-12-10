@@ -8,7 +8,7 @@ from ncvis_plus import _core
 from ncvis_plus.init import leading_components, pca_init, random_init
 from ncvis_plus.kernel import find_ab
 from ncvis_plus.knn import prepare
-from ncvis_plus.schedule import noise_plan
+from ncvis_plus.schedule import global_plan, noise_plan
 
 
 @pytest.mark.parametrize("min_dist", [0.001, 0.1, 0.5])
@@ -32,6 +32,14 @@ def test_noise_plan_ramps_up_with_requested_mean():
     assert plan.min() >= 1
     assert np.all(np.diff(plan.astype(int)) >= 0)
     assert plan.mean() == pytest.approx(10, rel=0.05)
+
+
+def test_global_plan_is_on_then_fades_out():
+    plan = global_plan(50, 0.1, start=0.1, end=0.8, fade=0.2)
+    assert plan.dtype == np.float32 and len(plan) == 50
+    assert np.all(plan[:5] == 0) and np.all(plan[40:] == 0)
+    assert np.allclose(plan[5:30], 0.1)
+    assert np.all(np.diff(plan[30:41]) <= 0)
 
 
 def test_pca_init_follows_leading_component():

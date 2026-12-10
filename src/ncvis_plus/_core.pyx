@@ -14,6 +14,7 @@ cdef extern from "ncvis.hpp" namespace "ncvis":
     cdef cppclass Graph:
         vector[size_t] offsets
         vector[uint32_t] targets
+        vector[float] weights
 
     cdef cppclass LayoutParams:
         size_t dim
@@ -23,12 +24,17 @@ cdef extern from "ncvis.hpp" namespace "ncvis":
         vector[uint32_t] noise_plan
         uint32_t local_epochs
         float local_share, local_cell_points
+        const float *global_data
+        size_t global_data_dim
+        vector[float] global_plan
+        uint32_t global_steps, global_points, global_landmarks, global_reuse
+        float global_mix
 
     void c_hnsw_knn "ncvis::hnsw_knn"(const float *X, size_t n_points, size_t dim, size_t k,
                                       size_t M, size_t ef_construction, size_t ef_search,
                                       size_t seed, int n_threads, int64_t *indices_out) except + nogil
     Graph c_symmetrize "ncvis::symmetrize"(const int64_t *indices, size_t n_points, size_t k,
-                                           int n_threads) except + nogil
+                                           float one_sided, int n_threads) except + nogil
     void c_optimize "ncvis::optimize"(const Graph &graph, float *Y, size_t n_points,
                                       const LayoutParams &params) except + nogil
 
@@ -46,8 +52,12 @@ def hnsw_knn(const float[:, ::1] X, size_t k, size_t M, size_t ef_construction, 
 
 def embed(const int64_t[:, ::1] knn, float[:, ::1] Y, float a, float b, float learning_rate,
           float learning_rate_Q, const uint32_t[::1] noise_plan, uint64_t seed, int n_threads,
-          uint32_t local_epochs=0, float local_share=0.99, float local_cell_points=64):
-    """Symmetrize the kNN graph and optimize Y [n_points, dim] in place."""
+          uint32_t local_epochs=0, float local_share=0.99, float local_cell_points=64,
+          float one_sided=1, const float[:, ::1] global_data=None,
+          const float[::1] global_plan=None, uint32_t global_steps=0, uint32_t global_points=65536,
+          uint32_t global_landmarks=64, float global_mix=0.5, uint32_t global_reuse=1):
+    """Symmetrize the kNN graph (one-sided edges weighted `one_sided`) and optimize
+    Y [n_points, dim] in place, with the global term when `global_data` and `global_plan` are given."""
     cdef LayoutParams params
     params.dim = Y.shape[1]
     params.a = a
@@ -60,7 +70,16 @@ def embed(const int64_t[:, ::1] knn, float[:, ::1] Y, float a, float b, float le
     params.local_epochs = local_epochs
     params.local_share = local_share
     params.local_cell_points = local_cell_points
+    if global_data is not None and global_plan is not None:
+        params.global_data = &global_data[0, 0]
+        params.global_data_dim = global_data.shape[1]
+        params.global_plan.assign(&global_plan[0], &global_plan[0] + global_plan.shape[0])
+        params.global_steps = global_steps
+        params.global_points = global_points
+        params.global_landmarks = global_landmarks
+        params.global_mix = global_mix
+        params.global_reuse = global_reuse
     cdef Graph graph
     with nogil:
-        graph = c_symmetrize(&knn[0, 0], knn.shape[0], knn.shape[1], n_threads)
+        graph = c_symmetrize(&knn[0, 0], knn.shape[0], knn.shape[1], one_sided, n_threads)
         c_optimize(graph, &Y[0, 0], Y.shape[0], params)

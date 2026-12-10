@@ -2,18 +2,24 @@
 
 Defaults (tuned on 512-d text and image embeddings, 100k-512k points, against t-SNE FFT):
 - kNN: RINND with k = 15. More neighbours, unweighted, made the layout worse; perplexity-style
-  edge weights on k = 15 did too.
+  or UMAP fuzzy edge weights on k = 15 did too.
+- Edge weights: a one-sided kNN edge weighs half a mutual one. In 512-d embeddings most edges are
+  one-sided and point to hubs (in-degree up to ~600 at 100k), which at full weight pull unrelated
+  points together. Orphans -4 points, local -0.0005.
 - init: PCA scaled to std 10 on the first axis. Smaller scales lose global structure, larger ones
   (30+) keep the layout too close to PCA and lose local structure.
 - min_dist 0.001 (stock NCVis via drbench: 0.1) and learning rate 2: both raise local quality at
   no cost.
-- 50 epochs, on average 10 negatives per edge (stock: 5). Negatives are the knob that trades
-  time for local quality; `n_negative=20` is the higher-quality setting.
+- 100 epochs, on average 5 negatives per edge: about the cost of 50 x 10 with higher local quality
+  and a third fewer orphans. Negatives are the knob that trades time for local quality.
+- Global term (2D/3D, global_term.hpp): AnchorMap's point-level correlation term against distances
+  in the full input space (PCA-32 distances keep only ~0.6 of their rank order on 512-d
+  embeddings), its step shared with the graph neighbours, faded out before the local phase.
+  Pair Spearman 0.17 -> 0.32 on jinaclip at 100k with local quality up, not down.
 - Local phase (2D/3D): in the last 10 epochs 99% of the negatives come from the grid cells around
   the source point (cells of max(64, N / 2000) points), the mixture density in the NCE ratio.
-  Local +0.009-0.017 (above FFT t-SNE at 100k-512k), global unchanged on jinaclip, -0.004 on
-  dbpedia, +11-22% layout time. Starting it earlier, or a fixed partition (k-means / grid cells),
-  breaks the separation between clusters.
+  Starting it earlier, or a fixed partition (k-means / grid cells), breaks the separation between
+  clusters.
 """
 
 import os
@@ -21,10 +27,10 @@ import os
 import numpy as np
 
 from ncvis_plus import _core
-from ncvis_plus.init import pca_init, random_init
+from ncvis_plus.init import init_from_projection, pca_projection, random_init
 from ncvis_plus.kernel import find_ab
 from ncvis_plus.knn import BACKENDS, knn_graph, prepare
-from ncvis_plus.schedule import noise_plan
+from ncvis_plus.schedule import global_plan, noise_plan
 
 INITS = ("pca", "random")
 LEARNING_RATE_Q = 1.0
@@ -33,6 +39,10 @@ SEED_BITS = 32
 LOCAL_DIMS = (2, 3)
 MIN_CELL_POINTS = 64
 AUTO_CELLS = 2000  # auto cell size: N / AUTO_CELLS points, at least MIN_CELL_POINTS (best at 100k-512k)
+# Auto global sample: a point's mean global step scales with the sampled share, so the sample
+# grows with N (half the points, at least MIN_GLOBAL_POINTS).
+MIN_GLOBAL_POINTS = 65_536
+AUTO_GLOBAL_SHARE = 0.5
 
 
 class NCVisPlus:
@@ -41,11 +51,22 @@ class NCVisPlus:
         n_components: int = 2,
         *,
         n_neighbors: int = 15,
-        n_epochs: int = 50,
-        n_negative: float = 10,
+        n_epochs: int = 100,
+        n_negative: float = 5,
         local_epochs: int = 10,
         local_share: float = 0.99,
         local_cell_points: float | None = None,
+        one_sided_weight: float = 0.5,
+        global_weight: float = 0.07,
+        global_dims: int | None = None,
+        global_steps: int = 1,
+        global_reuse: int = 4,
+        global_points: int | None = None,
+        global_landmarks: int = 64,
+        global_mix: float = 0.9,
+        global_start: float = 0.0,
+        global_end: float | None = None,
+        global_fade: float = 0.2,
         min_dist: float = 0.001,
         spread: float = 1.0,
         a: float | None = None,
@@ -66,6 +87,17 @@ class NCVisPlus:
         self.local_epochs = local_epochs
         self.local_share = local_share
         self.local_cell_points = local_cell_points
+        self.one_sided_weight = one_sided_weight
+        self.global_weight = global_weight
+        self.global_dims = global_dims
+        self.global_steps = global_steps
+        self.global_reuse = global_reuse
+        self.global_points = global_points
+        self.global_landmarks = global_landmarks
+        self.global_mix = global_mix
+        self.global_start = global_start
+        self.global_end = global_end
+        self.global_fade = global_fade
         self.min_dist = min_dist
         self.spread = spread
         self.a = a
@@ -85,7 +117,7 @@ class NCVisPlus:
 
     def fit_transform(self, X: np.ndarray, knn_indices: np.ndarray | None = None) -> np.ndarray:
         """Embed X [n_points, n_features]. `knn_indices` [n_points, k] (without the point itself)
-        skips the kNN search; X is then only used for the PCA init."""
+        skips the kNN search; X is then used for the PCA init and the global term."""
         X = prepare(X, self.metric)
         self._check(X)
         n_threads = _threads(self.n_jobs)
@@ -93,11 +125,16 @@ class NCVisPlus:
         k = min(self.n_neighbors, len(X) - 1)
         knn = (_checked_knn(knn_indices, len(X)) if knn_indices is not None
                else knn_graph(X, k, self.knn, n_threads, seed, self.knn_params))
-        Y = self._initial_layout(X, seed)
+        global_data, projection = self._global_data(X, seed)
+        Y = self._initial_layout(X, seed, projection)
         a, b = (self.a, self.b) if self.a is not None else find_ab(self.spread, self.min_dist)
+        local_phase = self._local_phase(len(X))
         _core.embed(knn, Y, a, b, self.learning_rate, LEARNING_RATE_Q,
                     noise_plan(self.n_epochs, self.n_negative), seed, n_threads,
-                    *self._local_phase(len(X)))
+                    *local_phase, self.one_sided_weight,
+                    global_data, self._global_plan(local_phase[0]), self.global_steps,
+                    self._global_points(len(X)), self.global_landmarks, self.global_mix,
+                    self.global_reuse)
         self.embedding_ = Y
         return Y
 
@@ -108,13 +145,40 @@ class NCVisPlus:
                        else max(MIN_CELL_POINTS, n_points / AUTO_CELLS))
         return epochs, self.local_share, cell_points
 
-    def _initial_layout(self, X: np.ndarray, seed: int) -> np.ndarray:
+    def _global_on(self) -> bool:
+        return self.global_weight > 0 and self.n_components in LOCAL_DIMS
+
+    def _global_data(self, X: np.ndarray, seed: int) -> tuple[np.ndarray | None, np.ndarray | None]:
+        """(rows the global term measures data distances on, PCA scores reusable for the init).
+        global_dims=None measures on X itself, which costs no memory."""
+        if not self._global_on():
+            return None, None
+        if self.global_dims is None or self.global_dims >= X.shape[1]:
+            return X, None
+        projection = pca_projection(X, max(self.global_dims, self.n_components), seed)
+        return projection, projection
+
+    def _global_points(self, n_points: int) -> int:
+        if self.global_points is not None:
+            return min(self.global_points, n_points)
+        return min(max(MIN_GLOBAL_POINTS, int(n_points * AUTO_GLOBAL_SHARE)), n_points)
+
+    def _global_plan(self, local_epochs: int) -> np.ndarray | None:
+        """Per-epoch weights of the global term; by default it fades out before the local phase."""
+        if not self._global_on():
+            return None
+        end = self.global_end if self.global_end is not None else 1 - local_epochs / self.n_epochs
+        return global_plan(self.n_epochs, self.global_weight, self.global_start, end, self.global_fade)
+
+    def _initial_layout(self, X: np.ndarray, seed: int, projection: np.ndarray | None) -> np.ndarray:
         if isinstance(self.init, np.ndarray):
             if self.init.shape != (len(X), self.n_components):
                 raise ValueError(f"init must have shape {(len(X), self.n_components)}, got {self.init.shape}")
             return np.array(self.init, dtype=np.float32, order="C")
         if self.init == "pca":
-            return pca_init(X, self.n_components, self.init_scale, seed)
+            if projection is None:
+                projection = pca_projection(X, self.n_components, seed)
+            return init_from_projection(projection, self.n_components, self.init_scale, seed)
         return random_init(len(X), self.n_components, self.init_scale, seed)
 
     def _check(self, X: np.ndarray) -> None:
@@ -130,6 +194,16 @@ class NCVisPlus:
             raise ValueError("need local_epochs >= 0 and 0 <= local_share < 1")
         if self.local_cell_points is not None and self.local_cell_points < 1:
             raise ValueError(f"local_cell_points must be at least 1, got {self.local_cell_points}")
+        if self.one_sided_weight <= 0:
+            raise ValueError(f"one_sided_weight must be positive, got {self.one_sided_weight}")
+        if self.global_weight < 0 or not 0 <= self.global_mix <= 1:
+            raise ValueError("need global_weight >= 0 and 0 <= global_mix <= 1")
+        if min(self.global_steps, self.global_reuse, self.global_landmarks) < 1:
+            raise ValueError("global_steps, global_reuse and global_landmarks must be at least 1")
+        if self.global_points is not None and self.global_points < 1:
+            raise ValueError(f"global_points must be None or at least 1, got {self.global_points}")
+        if self.global_dims is not None and self.global_dims < 1:
+            raise ValueError(f"global_dims must be None or at least 1, got {self.global_dims}")
         if self.knn not in BACKENDS:
             raise ValueError(f"knn must be one of {BACKENDS}, got {self.knn!r}")
 

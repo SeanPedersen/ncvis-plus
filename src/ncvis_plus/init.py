@@ -20,14 +20,25 @@ PCA_POWER_ITERATIONS = 6
 
 
 def pca_init(X: np.ndarray, n_components: int, scale: float, seed: int) -> np.ndarray:
+    return init_from_projection(pca_projection(X, n_components, seed), n_components, scale, seed)
+
+
+def pca_projection(X: np.ndarray, n_dims: int, seed: int) -> np.ndarray:
+    """[n_points, min(n_dims, n_features)] float32 scores on the leading principal axes."""
     rng = np.random.default_rng(seed)
     rows = rng.choice(len(X), min(PCA_FIT_ROWS, len(X)), replace=False)
     sample = np.ascontiguousarray(X[np.sort(rows)], dtype=np.float32)
-    components = leading_components(sample, n_components, rng)
+    components = leading_components(sample, n_dims, rng)
     mean = sample.mean(axis=0, dtype=np.float64).astype(np.float32)
-    Y = X @ components - (mean @ components)
+    return np.ascontiguousarray(X @ components - (mean @ components), dtype=np.float32)
+
+
+def init_from_projection(projection: np.ndarray, n_components: int, scale: float, seed: int) -> np.ndarray:
+    """PCA init from (at least the leading n_components) PCA scores."""
+    Y = projection[:, :n_components]
     if Y.shape[1] < n_components:  # fewer input features than embedding dimensions
-        Y = np.hstack([Y, rng.standard_normal((len(X), n_components - Y.shape[1]), dtype=np.float32)])
+        rng = np.random.default_rng(seed)
+        Y = np.hstack([Y, rng.standard_normal((len(Y), n_components - Y.shape[1]), dtype=np.float32)])
     return _scaled(np.asarray(Y, dtype=np.float32), scale)
 
 

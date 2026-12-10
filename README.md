@@ -1,13 +1,16 @@
 # NCVis+
 
-2D projections with local structure above t-SNE FFT and t-SNE-level global structure on most
-data, 4–6× faster than t-SNE FFT and using a third of its memory at 512k points.
+2D projections with local structure above t-SNE FFT and global structure well above it, about 3×
+faster than t-SNE FFT and using a third of its memory at 512k points.
 
 NCVis+ is a fork of [NCVis](https://github.com/stat-ml/ncvis) (Artemenkov & Panov, 2020). It keeps NCVis's
-noise-contrastive objective and changes five things around it:
+noise-contrastive objective and changes six things around it:
 
 - **PCA initialization:** with random or spectral starts NCVis loses global structure as N grows.
-- **Retuned defaults:** `min_dist` 0.001, learning rate 2, twice the negative samples.
+- **Retuned defaults:** `min_dist` 0.001, learning rate 2, 100 epochs, one-sided kNN edges at half weight.
+- **A global term** (after AnchorMap):
+  each epoch, sampled points are pulled towards a map whose distances to 64 landmarks rank like
+  their distances in the input space; the step is shared with the point's graph neighbours.
 - **A faster layout kernel:** the random negative rows are prefetched, an edge's samples are applied
   in blocks of 8 instead of one by one, plus a cheaper kernel and RNG.
 - **A local-noise final phase:** in the last 10 epochs most negatives come from the points around
@@ -17,8 +20,7 @@ noise-contrastive objective and changes five things around it:
 ```python
 from ncvis_plus import NCVisPlus
 
-Y = NCVisPlus(random_state=0).fit_transform(X)                 # balanced default
-Y = NCVisPlus(n_negative=20, random_state=0).fit_transform(X)  # slightly higher local, ~1.5x the time
+Y = NCVisPlus(random_state=0).fit_transform(X)
 ```
 
 ## Quality vs t-SNE
@@ -35,42 +37,46 @@ included. Every method gets a RINND graph: k = 90 for t-SNE, 15 for the others.
 
 | method | local | global | time | peak RAM |
 |---|---|---|---|---|
-| **NCVis+ `n_negative=20`** | **0.973** | 0.173 | 27.4 s | 1.8 GB |
-| **NCVis+** | 0.971 | 0.173 | 17.5 s | 1.8 GB |
+| **NCVis+** | **0.974** | **0.338** | 25.3 s | 2.0 GB |
+| NCVis+ 2f77016 (no global term) | 0.971 | 0.173 | 19.5 s | 1.8 GB |
+| AnchorMap | 0.941 | 0.290 | 146 s | 9.0 GB |
 | openTSNE FFT | 0.970 | 0.168 | 242 s | 4.2 GB |
-| manifolds-rs t-SNE FFT | 0.968 | **0.188** | 73 s | 5.6 GB |
+| manifolds-rs t-SNE FFT | 0.968 | 0.188 | 73 s | 5.6 GB |
 | NCVis 1.5.13 | 0.928 | 0.067 | 23 s | 1.8 GB |
 
 **`dbpedia-512-100k`** (512-d OpenAI text embeddings)
 
 | method | local | global | time | peak RAM |
 |---|---|---|---|---|
-| **NCVis+ `n_negative=20`** | **0.988** | **0.284** | 5.3 s | 0.7 GB |
-| **NCVis+** | 0.987 | **0.284** | 3.6 s | 0.7 GB |
+| **NCVis+** | 0.984 | **0.429** | 5.7 s | 0.55 GB |
+| NCVis+ 2f77016 (no global term) | **0.987** | 0.284 | 3.6 s | 0.7 GB |
 | openTSNE FFT | 0.984 | 0.278 | 79 s | 1.2 GB |
-| manifolds-rs t-SNE FFT | 0.983 | **0.284** | 21 s | 1.4 GB |
+| manifolds-rs t-SNE FFT | 0.983 | 0.284 | 21 s | 1.4 GB |
 | NCVis 1.5.13 | 0.963 | 0.234 | 3.9 s | 0.4 GB |
 
 **`jinaclip-512-1m`, 100k points**
 
 | method | local | global | time | peak RAM |
 |---|---|---|---|---|
-| **NCVis+ `n_negative=20`** | **0.962** | 0.178 | 6.1 s | 0.7 GB |
-| **NCVis+** | 0.961 | 0.178 | 4.0 s | 0.7 GB |
+| **NCVis+** | **0.963** | **0.326** | 6.2 s | 0.56 GB |
+| NCVis+ 2f77016 (no global term) | 0.961 | 0.177 | 4.2 s | 0.5 GB |
+| AnchorMap | 0.929 | 0.320 | 45 s | 2.5 GB |
 | openTSNE FFT | 0.958 | 0.202 | 83 s | 1.6 GB |
-| manifolds-rs t-SNE FFT | 0.957 | **0.214** | 15 s | 1.6 GB |
+| manifolds-rs t-SNE FFT | 0.957 | 0.214 | 15 s | 1.6 GB |
 | NCVis 1.5.13 | 0.922 | 0.109 | 4.4 s | 0.4 GB |
 
 What the tables show:
 
-- **Locally the default is above both t-SNE implementations on all three data sets:** by
-  0.0025–0.003 at 100k and by 0.0007 at 512k (0.9712 ± 0.0002 vs openTSNE's 0.9705 ± 0.0002).
-  `n_negative=20` adds 0.001–0.002 for about 1.5× the time.
-- **NCVis+ matches t-SNE's global structure on dbpedia.** At 512k it sits between openTSNE and
-  manifolds-rs, within t-SNE's seed spread (sd 0.018). Stock NCVis keeps 40% of it at 512k.
-- **At 512k the default is faster than stock NCVis** (17.5 s vs 23 s), with all of the gains above.
-- **The exception is jinaclip at 100k,** where global stays at 0.178 against t-SNE's 0.20–0.21
-  ([#2](https://github.com/SeanPedersen/ncvis-plus/issues/2)).
+- **Global structure is the highest of all methods on all three data sets:** 0.33–0.34 on jinaclip
+  against t-SNE's 0.19–0.21 and AnchorMap's 0.29–0.32, 0.43 on dbpedia against 0.28. At 10k
+  jinaclip AnchorMap is higher (0.369 vs 0.330).
+- **Locally it stays above both t-SNE implementations on jinaclip** and level with openTSNE on
+  dbpedia (0.9843 vs 0.984), 0.003 below NCVis+ without the global term there.
+- **Orphans** (none of a point's 5 nearest map neighbours among its 15 true neighbours) drop from
+  51.6% to 42.4% at 512k and from 33.8% to 26.7% at 100k, but stay above t-SNE (28.9% at 512k)
+  and AnchorMap.
+- **Cost at 512k:** 1.3× the time of NCVis+ without the global term and +0.2 GB; still about 3×
+  faster than manifolds-rs t-SNE and a third of its memory.
 
 Caveats:
 
@@ -78,10 +84,12 @@ Caveats:
   ([drbench](https://github.com/SeanPedersen/projection-benchmark)), and only two datasets have been tested so far.
 - **Stock NCVis was run with `min_dist` 0.1 and on the same RINND graph,** not with its own HNSW search.
 - **NCVis+ times were measured at a different time from the t-SNE times,** on the same host.
-- **NCVis+ rows:** drbench `ncvis-plus-rinnd-default` and `-n20-rinnd-default` at ncvis-plus
-  2f77016, mean of 3 seeds, on the cached RINND graph (its build time is included in the time
-  column). jinaclip rows are the drbench scaling rerun. End-to-end times at 512k vary ~±10%
-  between runs; the layout kernel alone varies <3%.
+  During the current run one core of the host was busy with a foreign process; the global term's
+  OpenMP barriers make it sensitive to that, so its times may be somewhat pessimistic.
+- **NCVis+ rows:** drbench `ncvis-plus-rinnd-default`, mean of 3 seeds, on the cached RINND graph
+  (its build time is included in the time column). End-to-end times at 512k vary ~±10% between
+  runs; the layout kernel alone varies <3%. The 2f77016 rows are the previous release (50 epochs,
+  10 negatives, no global term) from the drbench scaling rerun.
 - **How local is scored:** at 512k, and for NCVis+ at 100k, local is estimated on 10k fixed anchor
   points (ranks exact over all N). On stored t-SNE embeddings at 100k this matches exact scoring
   within 0.0005.
@@ -98,6 +106,9 @@ The tuning was done on 100k subsets and checked at 512k. Measured, per change:
 | prefetching the negatives' rows | layout 1.5× faster at 36 threads, identical updates |
 | samples of an edge in blocks of 8 sharing one snapshot of the point and of Q | layout 1.4× faster; local −0.001 at equal settings |
 | local-noise final phase (below) | local 0.944 → 0.961 (512k: 0.955 → 0.971), global unchanged, layout +11–16% |
+| 100 epochs × 5 negatives instead of 50 × 10 | about equal cost, local up, a third fewer orphans |
+| one-sided kNN edges at half weight | orphans −4 points, local −0.0005 |
+| global term (below), data distances in the full input space | global 0.177 → 0.326, local up |
 
 The blocks remove a serial chain: with per-sample updates each sample waits for the previous
 one's `powf`, `expf` and divisions. Layout time and quality at 36 threads, 3 seeds (jinaclip):
@@ -126,7 +137,18 @@ harness (layout time, 36 threads, 3 seeds):
 | dbpedia 100k | 0.9781 → 0.9870 | 0.170 → 0.232 | 0.2869 → 0.2831 | 1.72 → 2.12 s |
 | jinaclip 512k | 0.9550 → 0.9715 | 0.105 → 0.139 | 0.1743 → 0.1749 | 10.18 → 11.85 s |
 
-Details matter (experiment log: [#1](https://github.com/SeanPedersen/ncvis-plus/issues/1)):
+**The global term.** AnchorMap's ablations put almost all of its global gain on one term: the
+correlation between √(map distance) and the global rank of the data distance, over sampled points
+× 64 landmarks. NCVis+ runs it at the start of each epoch (except the local phase, before which it
+fades out), on half the points (at least 65k: the effect scales with the sampled share). Each
+point's step is normalised to `global_weight` × the RMS map distance and 90% of it is shared with
+its graph neighbours, which is what keeps local quality. Data distances are measured on X itself
+in a SIMD kernel (AVX2/AVX-512 picked at runtime), with no copy: PCA-32 distances keep only ~0.6
+of the rank order of 512-d distances, and measuring on them stops global at 0.22 instead of 0.32.
+More smoothing hops, ending the term early, smaller samples and rank, fuzzy or perplexity edge
+weights did not help.
+
+Details of the local phase matter (experiment log: [#1](https://github.com/SeanPedersen/ncvis-plus/issues/1)):
 
 - **The neighbourhood must be centred on each point.** Fixed partitions, such as k-means on the 2D
   layout or plain grid cells, leave points at the borders without repulsion from the other side.
@@ -158,11 +180,18 @@ Tried and dropped:
 |---|---|---|
 | `n_components` | 2 | |
 | `n_neighbors` | 15 | kNN graph size |
-| `n_epochs` | 50 | |
-| `n_negative` | 10 | mean negative samples per edge (cubic ramp over epochs); the time/quality knob. 7 is faster than the pre-local-phase default and still at t-SNE's local level |
+| `n_epochs` | 100 | |
+| `n_negative` | 5 | mean negative samples per edge (cubic ramp over epochs); the time/quality knob |
 | `local_epochs` | 10 | final epochs with local noise (2D and 3D only); 0 turns the phase off |
 | `local_share` | 0.99 | share of a local epoch's negatives drawn from the grid cells around each point (< 1) |
 | `local_cell_points` | None | mean points per grid cell; None = max(64, N / 2000) |
+| `one_sided_weight` | 0.5 | weight of a kNN edge that is not mutual (edge weights are normalised to mean 1) |
+| `global_weight` | 0.07 | step of the global term (2D and 3D only), relative to the RMS map distance; 0 turns it off |
+| `global_points`, `global_landmarks` | None, 64 | points sampled per global step (None = half of N, at least 65,536) and landmarks per step |
+| `global_mix` | 0.9 | share of a point's global step passed on to its graph neighbours |
+| `global_reuse`, `global_steps` | 4, 1 | epochs a sample is reused for; global steps per epoch |
+| `global_dims` | None | measure data distances on PCA scores of this many dimensions instead of X (cheaper, worse) |
+| `global_start`, `global_end`, `global_fade` | 0, None, 0.2 | share of the run where the term is on (None = until the local phase) and the share over which it fades out |
 | `min_dist`, `spread` | 0.001, 1.0 | kernel shape via (a, b), as in UMAP; or pass `a`, `b` directly |
 | `learning_rate` | 2.0 | |
 | `init` | `"pca"` | `"pca"`, `"random"` or an array [n, n_components] |
